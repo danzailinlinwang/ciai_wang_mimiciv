@@ -1,0 +1,427 @@
+1.        提取cIAI+sepsis
+
+-- 创建新表 tableciai001（sepsis3+icustay_detail ）
+CREATE TABLE tableciai001 AS
+
+-- 明确指定列名，避免重复
+SELECT 
+    -- 从 sepsis3 表选择所有列
+    s.*,
+    -- 从 icustay_detail 表选择指定的列
+    id.hadm_id,
+    id.gender,
+    id.admission_age,
+    id.dod,
+    id.admittime,
+    id.dischtime,
+    id.los_hospital,
+    id.icu_intime,
+    id.icu_outtime,
+    id.los_icu,
+    id.icustay_seq,
+    id.first_icu_stay
+    
+FROM mimiciv_derived.sepsis3 s
+
+-- 使用 LEFT JOIN 确保所有 sepsis3 记录都被保留
+LEFT JOIN mimiciv_derived.icustay_detail id 
+    ON s.stay_id = id.stay_id;
+
+          提取cIAI+sepsis
+-- 创建cIAI患者筛选表
+CREATE TABLE tableciai001_ciai_patients AS
+
+SELECT DISTINCT
+    t.*
+FROM public.tableciai001 t
+
+-- 连接 diagnoses_icd 表来匹配ICD编码
+INNER JOIN mimiciv_hosp.diagnoses_icd di 
+    ON t.hadm_id = di.hadm_id
+
+WHERE 
+    -- ICD-9 编码
+    di.icd_code IN (
+        '53110', '53111', '53120', '53121', '53150', '53151', '53160', '53161',
+        '53210', '53211', '53220', '53221', '53250', '53251', '53260', '53261',
+        '53310', '53311', '53320', '53321', '53350', '53351', '53360', '53361',
+        '53410', '53411', '53420', '53421', '53450', '53451', '53460', '53461',
+        '5400', '5401', '56721', '56722', '56729', '56731', '56738', '56739',
+        '56781', '5695', '56983', '5754', '5763'
+    )
+    OR 
+    -- ICD-10 编码
+    di.icd_code IN (
+        'K251', 'K252', 'K255', 'K256', 'K261', 'K262', 'K265', 'K266',
+        'K271', 'K272', 'K275', 'K276', 'K281', 'K282', 'K285', 'K286',
+        'K352', 'K3520', 'K3521', 'K353', 'K3530', 'K3531', 'K3532', 'K3533',
+        'K50014', 'K50114', 'K50814', 'K50914', 'K51014', 'K51214', 'K51314', 'K51414',
+        'K51514', 'K51814', 'K51914', 'K553', 'K5530', 'K5533', 'K570', 'K5700',
+        'K5701', 'K572', 'K5720', 'K5721', 'K574', 'K5740', 'K5741', 'K578',
+        'K5780', 'K5781', 'K631', 'K650', 'K651', 'K653', 'K681', 'K6811',
+        'K6812', 'K6819', 'K82A2', 'K832', 'K8502', 'K8512', 'K8522', 'K8532',
+        'K8582', 'K8592'
+    );
+
+
+
+排纳
+CREATE TABLE public.ciai_patients AS
+SELECT *
+FROM public.tableciai001_ciai_patients 
+WHERE admission_age >= '18'
+AND suspected_infection_time BETWEEN 
+      (icu_intime - INTERVAL '24 hours') AND (icu_intime + INTERVAL '24 hours');
+AND los_icu >= 1
+ AND lactate_max IS NOT NULL 
+  AND albumin_min IS NOT NULL 
+  
+ 
+  
+
+2.procedures信息
+
+CREATE TABLE public.ciai_procedures AS
+SELECT DISTINCT
+    t.hadm_id,
+    t.icu_intime,
+    p.icd_code,
+    p.icd_version,
+    p.chartdate,
+    d.long_title as procedure_name,
+    -- 直接计算日期差
+    (p.chartdate - DATE(t.icu_intime)) as days_from_icu_admission
+FROM public.ciai_patients t
+INNER JOIN mimiciv_hosp.procedures_icd p 
+    ON t.hadm_id = p.hadm_id
+INNER JOIN mimiciv_hosp.d_icd_procedures d 
+    ON p.icd_code = d.icd_code 
+    AND p.icd_version = d.icd_version
+ORDER BY t.hadm_id, p.chartdate, p.icd_code;
+
+
+
+3.   提取乳酸、白蛋白
+-- 为表添加 albumin_min 列
+ALTER TABLE public.tableciai001_ciai_patients 
+ADD COLUMN albumin_min DOUBLE PRECISION;
+
+-- 为表添加 lactate_max 列  
+ALTER TABLE public.tableciai001_ciai_patients 
+ADD COLUMN lactate_max DOUBLE PRECISION;
+
+-- 更新 albumin_min 值
+UPDATE public.tableciai001_ciai_patients t
+SET albumin_min = lab.albumin_min
+FROM mimiciv_derived.first_day_lab lab
+WHERE t.stay_id = lab.stay_id;
+
+-- 更新 lactate_max 值
+UPDATE public.tableciai001_ciai_patients t
+SET lactate_max = bg.lactate_max
+FROM mimiciv_derived.first_day_bg bg
+WHERE t.stay_id = bg.stay_id;
+
+3.    加入deathtime列
+ALTER TABLE public.tableciai001_ciai_patients 
+ADD COLUMN deathtime TIMESTAMP;
+
+-- 更新 deathtime 信息
+UPDATE public.tableciai001_ciai_patients t
+SET deathtime = a.deathtime
+FROM mimiciv_hosp.admissions a
+WHERE t.hadm_id = a.hadm_id;
+
+4.计算存活时间
+-- 为表添加 survival_time 列
+ALTER TABLE public.tableciai001_ciai_patients 
+ADD COLUMN survival_time NUMERIC(10,1);
+
+-- 更新 survival_time 列，使用 icu_intime作为起始点
+UPDATE public.ciai_patients 
+SET survival_time = 
+    CASE 
+        -- 优先使用 deathtime（精确到分钟）
+        WHEN deathtime IS NOT NULL THEN 
+            ROUND(EXTRACT(EPOCH FROM (deathtime - icu_intime)) / (24 * 3600)::NUMERIC, 1)
+        -- 其次使用 dod（精确到天）
+        WHEN deathtime IS NULL AND dod IS NOT NULL THEN 
+            ROUND(EXTRACT(EPOCH FROM (dod::timestamp - icu_intime)) / (24 * 3600)::NUMERIC, 1)
+        -- 两者都为空，说明患者仍存活
+        ELSE NULL
+    END;
+
+
+5.计算抗生素。
+-- 为表添加 antibiotic_in_three_hours 列
+ALTER TABLE public.ciai_patients 
+ADD COLUMN antibiotic_in_three_hours INTEGER;
+
+-- 更新 antibiotic_in_three_hours 列（简化版，所有数据都有效）
+UPDATE public.ciai_patients 
+SET antibiotic_in_three_hours = 
+    CASE 
+        -- antibiotic_time 在 suspected_infection_time + 3小时内（包含等于）标记为1
+        WHEN antibiotic_time <= (suspected_infection_time + INTERVAL '3 hours') THEN 1
+        -- antibiotic_time 在 suspected_infection_time + 3小时后标记为0
+        ELSE 0
+    END;
+
+
+6.存活时间展示
+
+SELECT 
+    CASE 
+        WHEN survival_time IS NULL THEN '存活患者'
+        WHEN survival_time <= 7 THEN '7天内死亡'
+        WHEN survival_time <= 28 THEN '7-28天死亡'
+        ELSE '28天后死亡'
+    END as survival_category,
+    COUNT(*) as patient_count,
+    ROUND(COUNT(*) * 100.0 / SUM(COUNT(*)) OVER(), 2) as percentage
+FROM public.ciai_patients
+GROUP BY 
+    CASE 
+        WHEN survival_time IS NULL THEN '存活患者'
+        WHEN survival_time <= 7 THEN '7天内死亡'
+        WHEN survival_time <= 28 THEN '7-28天死亡'
+        ELSE '28天后死亡'
+    END
+ORDER BY 
+    CASE 
+        WHEN (CASE 
+                WHEN survival_time IS NULL THEN '存活患者'
+                WHEN survival_time <= 7 THEN '7天内死亡'
+                WHEN survival_time <= 28 THEN '7-28天死亡'
+                ELSE '28天后死亡'
+              END) = '存活患者' THEN 1
+        WHEN (CASE 
+                WHEN survival_time IS NULL THEN '存活患者'
+                WHEN survival_time <= 7 THEN '7天内死亡'
+                WHEN survival_time <= 28 THEN '7-28天死亡'
+                ELSE '28天后死亡'
+              END) = '7天内死亡' THEN 2
+        WHEN (CASE 
+                WHEN survival_time IS NULL THEN '存活患者'
+                WHEN survival_time <= 7 THEN '7天内死亡'
+                WHEN survival_time <= 28 THEN '7-28天死亡'
+                ELSE '28天后死亡'
+              END) = '7-28天死亡' THEN 3
+        ELSE 4
+    END;
+
+
+7.     -- 为表添加新的生命体征列
+ALTER TABLE public.ciai_patients 
+ADD COLUMN heart_rate_mean NUMERIC(10,2),
+ADD COLUMN sbp_mean NUMERIC(10,2),
+ADD COLUMN dbp_mean NUMERIC(10,2),
+ADD COLUMN mbp_mean NUMERIC(10,2),
+ADD COLUMN resp_rate_mean NUMERIC(10,2),
+ADD COLUMN temperature_mean NUMERIC(10,2),
+ADD COLUMN spo2_mean NUMERIC(10,2),
+ADD COLUMN spo2_min NUMERIC(10,2),
+ADD COLUMN glucose_mean NUMERIC(10,2);
+
+-- 更新生命体征数据
+UPDATE public.ciai_patients t
+SET 
+    heart_rate_mean = vs.heart_rate_mean,
+    sbp_mean = vs.sbp_mean,
+    dbp_mean = vs.dbp_mean,
+    mbp_mean = vs.mbp_mean,
+    resp_rate_mean = vs.respiratory_rate_mean,
+    temperature_mean = vs.temperature_mean,
+    spo2_mean = vs.spo2_mean,
+    spo2_min = vs.spo2_min,
+    glucose_mean = vs.glucose_mean
+FROM mimiciv_derived.first_day_vitalsign vs
+WHERE t.stay_id = vs.stay_id;
+
+
+8.合并症代码
+
+ALTER TABLE public.ciai_patients 
+ADD COLUMN congestive_heart_failure INTEGER,
+ADD COLUMN chronic_pulmonary_disease INTEGER,
+ADD COLUMN renal_disease INTEGER,
+ADD COLUMN diabetes_with_cc INTEGER,
+ADD COLUMN active_malignancy INTEGER,
+ADD COLUMN liver_disease INTEGER;
+
+-- 更新合并症数据
+UPDATE public.ciai_patients t
+SET 
+    congestive_heart_failure = c.congestive_heart_failure,
+    chronic_pulmonary_disease = c.chronic_pulmonary_disease,
+    renal_disease = c.renal_disease,
+    diabetes_with_cc = c.diabetes_with_cc,
+    active_malignancy = CASE 
+        WHEN c.malignant_cancer = 1 OR c.metastatic_solid_tumor = 1 THEN 1 
+        ELSE 0 
+    END,
+    liver_disease = CASE 
+        WHEN c.mild_liver_disease = 1 OR c.severe_liver_disease = 1 THEN 1 
+        ELSE 0 
+    END,
+    diabetes = 
+    CASE 
+        WHEN c.diabetes_with_cc = 1 OR c.diabetes_without_cc = 1 THEN 1
+        ELSE 0
+    END
+FROM mimiciv_derived.charlson c
+WHERE t.hadm_id = c.hadm_id;
+
+9.RRT治疗
+ALTER TABLE public.ciai_patients 
+ADD COLUMN dialysis_present INTEGER;
+
+-- 更新透析数据
+UPDATE public.ciai_patients t
+SET dialysis_present = rrt.dialysis_present
+FROM mimiciv_derived.first_day_rrt rrt
+WHERE t.stay_id = rrt.stay_id;
+
+-- 对于没有匹配记录的患者，设置为0（假设没有记录表示没有透析）
+UPDATE public.ciai_patients 
+SET dialysis_present = 0
+WHERE dialysis_present IS NULL;
+
+10.有创通气数据
+-- 处理有创通气数据
+ALTER TABLE public.ciai_patients ADD COLUMN InvasiveVent INTEGER DEFAULT 0;
+
+-- 创建临时表来处理复杂的通气逻辑
+CREATE TEMP TABLE temp_invasive_vent AS
+SELECT 
+    t.stay_id,
+    CASE 
+        -- starttime在icu_intime前，且endtime在icu_intime后
+        WHEN v.starttime < t.icu_intime AND v.endtime >= t.icu_intime THEN 1
+        -- starttime在icu_intime至icu_intime+1天之间
+        WHEN v.starttime BETWEEN t.icu_intime AND (t.icu_intime + INTERVAL '1 day') THEN 1
+        -- 其他情况标记为0
+        ELSE 0
+    END as has_invasive_vent
+FROM public.ciai_patients t
+INNER JOIN mimiciv_derived.ventilation v ON t.stay_id = v.stay_id
+WHERE v.ventilation_status = 'InvasiveVent';
+
+-- 对于有多次通气的患者，只要有一次标记为1就标记为1
+CREATE TEMP TABLE temp_final_vent AS
+SELECT 
+    stay_id,
+    MAX(has_invasive_vent) as final_invasive_vent
+FROM temp_invasive_vent
+GROUP BY stay_id;
+
+-- 先更新有通气记录的患者
+UPDATE public.ciai_patients t
+SET InvasiveVent = fv.final_invasive_vent
+FROM temp_final_vent fv
+WHERE t.stay_id = fv.stay_id;
+
+-- 所有患者默认值已经是0，所以不需要额外处理没有记录的患者
+
+-- 清理临时表
+DROP TABLE temp_invasive_vent;
+DROP TABLE temp_final_vent;
+
+11.血管活性药
+-- 为表添加 vasoactive_agent 列
+ALTER TABLE public.ciai_patients 
+ADD COLUMN vasoactive_agent INTEGER DEFAULT 0;
+
+-- 创建临时表来处理血管活性药物逻辑，先排除所有药物均为NULL的记录
+CREATE TEMP TABLE temp_vasoactive_agent AS
+SELECT DISTINCT
+    t.stay_id,
+    t.icu_intime,
+    v.starttime,
+    v.endtime,
+    CASE 
+        -- starttime在icu_intime前，且endtime在icu_intime后
+        WHEN v.starttime < t.icu_intime AND v.endtime >= t.icu_intime THEN 1
+        -- starttime在icu_intime至icu_intime+1天之间
+        WHEN v.starttime BETWEEN t.icu_intime AND (t.icu_intime + INTERVAL '1 day') THEN 1
+        -- 其他情况标记为0
+        ELSE 0
+    END as has_vasoactive_agent
+FROM public.ciai_patients t
+INNER JOIN mimiciv_derived.vasoactive_agent v ON t.stay_id = v.stay_id
+WHERE 
+    -- 排除所有血管活性药物均为NULL的记录
+    (v.dopamine IS NOT NULL OR 
+     v.epinephrine IS NOT NULL OR 
+     v.norepinephrine IS NOT NULL OR 
+     v.phenylephrine IS NOT NULL OR 
+     v.vasopressin IS NOT NULL OR 
+     v.dobutamine IS NOT NULL OR 
+     v.milrinone IS NOT NULL);
+
+-- 对于有多次用药的患者，只要有一次标记为1就标记为1
+CREATE TEMP TABLE temp_final_vasoactive AS
+SELECT 
+    stay_id,
+    MAX(has_vasoactive_agent) as final_vasoactive_agent
+FROM temp_vasoactive_agent
+GROUP BY stay_id;
+
+-- 更新有血管活性药物记录的患者
+UPDATE public.ciai_patients t
+SET vasoactive_agent = fv.final_vasoactive_agent
+FROM temp_final_vasoactive fv
+WHERE t.stay_id = fv.stay_id;
+
+-- 清理临时表
+DROP TABLE temp_vasoactive_agent;
+DROP TABLE temp_final_vasoactive;
+
+
+12.  sapsii
+ALTER TABLE public.ciai_patients 
+ADD COLUMN sapsii INTEGER;
+
+-- 更新 SAPS II 评分数据
+UPDATE public.ciai_patients t
+SET sapsii = s.sapsii
+FROM mimiciv_derived.sapsii s
+WHERE t.stay_id = s.stay_id;
+
+13.实验室指标
+-- 为表添加实验室指标列
+ALTER TABLE public.ciai_patients 
+ADD COLUMN hematocrit_min NUMERIC(10,2),
+ADD COLUMN platelets_min NUMERIC(10,2),
+ADD COLUMN wbc_max NUMERIC(10,2),
+ADD COLUMN bicarbonate_min NUMERIC(10,2),
+ADD COLUMN bun_max NUMERIC(10,2),
+ADD COLUMN creatinine_max NUMERIC(10,2),
+ADD COLUMN glucose_max NUMERIC(10,2),
+ADD COLUMN sodium_min NUMERIC(10,2),
+ADD COLUMN sodium_max NUMERIC(10,2),
+ADD COLUMN potassium_max NUMERIC(10,2),
+ADD COLUMN abs_lymphocytes_min NUMERIC(10,2),
+ADD COLUMN abs_neutrophils_max NUMERIC(10,2),
+ADD COLUMN inr_max NUMERIC(10,2),
+ADD COLUMN bilirubin_total_max NUMERIC(10,2);
+
+-- 更新实验室指标数据
+UPDATE public.ciai_patients t
+SET 
+    hematocrit_min = lab.hematocrit_min,
+    platelets_min = lab.platelets_min,
+    wbc_max = lab.wbc_max,
+    bicarbonate_min = lab.bicarbonate_min,
+    bun_max = lab.bun_max,
+    creatinine_max = lab.creatinine_max,
+    glucose_max = lab.glucose_max,
+    sodium_min = lab.sodium_min,
+    sodium_max = lab.sodium_max,
+    potassium_max = lab.potassium_max,
+    abs_lymphocytes_min = lab.abs_lymphocytes_min,
+    abs_neutrophils_max = lab.abs_neutrophils_max,
+    inr_max = lab.inr_max,
+    bilirubin_total_max = lab.bilirubin_total_max
+FROM mimiciv_derived.first_day_lab lab
+WHERE t.stay_id = lab.stay_id;

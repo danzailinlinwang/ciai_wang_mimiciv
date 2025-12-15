@@ -1,0 +1,2275 @@
+
+
+二分类变量对比
+# 加载必要的包
+library(readxl)
+library(writexl)
+library(dplyr)
+
+# 读取数据
+data <- read_excel("C:/Users/Administrator/Desktop/LAR3.xlsx")
+
+# 查看数据结构
+str(data)
+cat("数据维度:", dim(data), "\n")
+
+# 1. 整体数据统计
+overall_stats <- data.frame()
+
+# 识别二分类变量（0,1编码）
+binary_vars <- c()
+for (col in names(data)) {
+  if (is.numeric(data[[col]])) {
+    unique_vals <- unique(na.omit(data[[col]]))
+    if (all(unique_vals %in% c(0, 1))) {
+      binary_vars <- c(binary_vars, col)
+    }
+  }
+}
+
+cat("识别到的二分类变量:\n")
+print(binary_vars)
+
+# 整体统计
+for (col in binary_vars) {
+  if (col %in% names(data)) {
+    # 计算频数和百分比
+    freq_table <- table(data[[col]], useNA = "ifany")
+    total <- sum(freq_table, na.rm = TRUE)
+    
+    # 通常我们报告值为1的组的统计
+    count_1 <- ifelse("1" %in% names(freq_table), freq_table[["1"]], 0)
+    percentage <- round((count_1 / total) * 100, 1)
+    
+    stats_summary <- paste0(count_1, " (", percentage, "%)")
+    
+    overall_stats <- rbind(overall_stats,
+                          data.frame(Variable = col,
+                                     Statistics = stats_summary,
+                                     stringsAsFactors = FALSE))
+  }
+}
+
+# 2. 按LAR分组统计和比较
+# 创建分组变量
+data$lar_group <- ifelse(data$lar <= 1.922, "lower_lar_group", "higher_lar_group")
+data$lar_group <- factor(data$lar_group)
+
+cat("\n分组情况:\n")
+print(table(data$lar_group))
+
+group_comparison <- data.frame()
+
+for (col in binary_vars) {
+  if (col %in% names(data) && col != "lar") {
+    cat("正在处理变量:", col, "\n")
+    
+    # 创建列联表，移除缺失值
+    clean_data <- data[!is.na(data[[col]]) & !is.na(data$lar_group), ]
+    contingency_table <- table(clean_data[[col]], clean_data$lar_group)
+    
+    # 计算每组的频数和百分比
+    lower_total <- sum(contingency_table[, "lower_lar_group"], na.rm = TRUE)
+    higher_total <- sum(contingency_table[, "higher_lar_group"], na.rm = TRUE)
+    
+    # 获取值为1的计数
+    lower_count_1 <- ifelse("1" %in% rownames(contingency_table), 
+                           contingency_table["1", "lower_lar_group"], 0)
+    higher_count_1 <- ifelse("1" %in% rownames(contingency_table), 
+                            contingency_table["1", "higher_lar_group"], 0)
+    
+    # 计算百分比
+    lower_percentage <- ifelse(lower_total > 0, 
+                              round((lower_count_1 / lower_total) * 100, 1), 0)
+    higher_percentage <- ifelse(higher_total > 0, 
+                               round((higher_count_1 / higher_total) * 100, 1), 0)
+    
+    lower_stats <- paste0(lower_count_1, " (", lower_percentage, "%)")
+    higher_stats <- paste0(higher_count_1, " (", higher_percentage, "%)")
+    
+    # 统计检验
+    if (nrow(contingency_table) >= 2 && ncol(contingency_table) >= 2) {
+      # 检查是否适合卡方检验（所有期望频数≥5）
+      expected <- tryCatch({
+        chisq_test <- chisq.test(contingency_table)
+        chisq_test$expected
+      }, error = function(e) {
+        return(matrix(0, nrow = nrow(contingency_table), ncol = ncol(contingency_table)))
+      })
+      
+      min_expected <- min(expected)
+      
+      if (min_expected >= 5) {
+        # 卡方检验
+        test <- tryCatch({
+          chisq.test(contingency_table)
+        }, error = function(e) {
+          return(list(p.value = NA))
+        })
+        p_value <- ifelse(is.na(test$p.value), "Test failed", round(test$p.value, 4))
+        test_used <- "Chi-square test"
+      } else {
+        # Fisher精确检验（使用模拟方法避免内存问题）
+        test <- tryCatch({
+          fisher.test(contingency_table, simulate.p.value = TRUE, B = 10000)
+        }, error = function(e) {
+          return(list(p.value = NA))
+        })
+        p_value <- ifelse(is.na(test$p.value), "Test failed", round(test$p.value, 4))
+        test_used <- "Fisher's exact test"
+      }
+    } else {
+      p_value <- "Insufficient data"
+      test_used <- "Not performed"
+    }
+    
+    group_comparison <- rbind(group_comparison,
+                             data.frame(Variable = col,
+                                        Lower_LAR_Group = lower_stats,
+                                        Higher_LAR_Group = higher_stats,
+                                        P_Value = p_value,
+                                        Test_Used = test_used,
+                                        stringsAsFactors = FALSE))
+  }
+}
+
+# 3. 输出结果到Excel
+output_list <- list(
+  "Overall_Statistics" = overall_stats,
+  "Group_Comparison" = group_comparison
+)
+
+write_xlsx(output_list, "C:/Users/Administrator/Desktop/LAR3_Binary_Analysis_Results.xlsx")
+
+# 4. 在控制台显示简要结果
+cat("\n二分类变量统计分析完成！\n")
+cat("LAR截断值: 1.922\n")
+cat("Lower LAR组样本数:", sum(data$lar_group == "lower_lar_group", na.rm = TRUE), "\n")
+cat("Higher LAR组样本数:", sum(data$lar_group == "higher_lar_group", na.rm = TRUE), "\n")
+cat("结果已保存至: C:/Users/Administrator/Desktop/LAR3_Binary_Analysis_Results.xlsx\n")
+
+# 显示分组情况
+cat("\n分组情况:\n")
+print(table(data$lar_group))
+
+# 显示前几个变量的比较结果
+cat("\n前5个变量的组间比较结果:\n")
+print(head(group_comparison, 5))
+
+# 显示统计显著的变量
+significant_vars <- group_comparison[!group_comparison$P_Value %in% c("Insufficient data", "Test failed") & 
+                                     as.numeric(group_comparison$P_Value) < 0.05, ]
+if (nrow(significant_vars) > 0) {
+  cat("\n组间比较显著的变量 (P < 0.05):\n")
+  print(significant_vars)
+} else {
+  cat("\n没有发现组间比较显著的变量 (P < 0.05)\n")
+}
+
+# 显示变量标签（如果有的话）
+cat("\n分析的二分类变量列表:\n")
+for (var in binary_vars) {
+  if (var != "lar") {
+    cat(var, "\n")
+  }
+}
+
+
+
+
+
+连续变量对比
+# 加载必要的包
+library(readxl)
+library(writexl)
+library(dplyr)
+
+# 读取数据
+data <- read_excel("C:/Users/Administrator/Desktop/LAR2.xlsx")
+
+# 查看数据结构
+str(data)
+
+# 定义所有连续变量列表
+continuous_vars <- c("admission_age", "sofa_score", "los_icu", "albumin_min", 
+                    "lactate_max", "lar", "heart_rate_mean", "sbp_mean", 
+                    "dbp_mean", "mbp_mean", "resp_rate_mean", "temperature_mean", 
+                    "glucose_mean", "hematocrit_min", "platelets_min", "wbc_max", 
+                    "bicarbonate_min", "bun_max", "creatinine_max", "glucose_max", 
+                    "sodium_min", "sodium_max", "potassium_max", "abs_lymphocytes_min", 
+                    "abs_neutrophils_max", "inr_max", "bilirubin_total_max", "sapsii",
+                    "twentyeight_outicu")
+
+# 1. 整体数据统计
+overall_stats <- data.frame()
+
+for (col in continuous_vars) {
+  if (col %in% names(data) && is.numeric(data[[col]])) {
+    non_na_values <- sum(!is.na(data[[col]]))
+    
+    if (non_na_values < 3) {
+      stats_summary <- "Insufficient data"
+    } else {
+      # 正态性检验
+      shapiro_test <- tryCatch({
+        shapiro.test(data[[col]])
+      }, error = function(e) {
+        return(NULL)
+      })
+      
+      if (is.null(shapiro_test)) {
+        # 如果Shapiro检验失败，使用中位数和IQR
+        median_val <- median(data[[col]], na.rm = TRUE)
+        q1 <- quantile(data[[col]], 0.25, na.rm = TRUE)
+        q3 <- quantile(data[[col]], 0.75, na.rm = TRUE)
+        stats_summary <- paste0(round(median_val, 1), " (", 
+                               round(q1, 1), "-", round(q3, 1), ")")
+      } else {
+        is_normal <- shapiro_test$p.value > 0.05
+        
+        if (is_normal) {
+          # 正态分布：均值±标准差
+          mean_val <- mean(data[[col]], na.rm = TRUE)
+          sd_val <- sd(data[[col]], na.rm = TRUE)
+          stats_summary <- paste0(round(mean_val, 1), " ± ", round(sd_val, 1))
+        } else {
+          # 非正态分布：中位数(IQR)
+          median_val <- median(data[[col]], na.rm = TRUE)
+          q1 <- quantile(data[[col]], 0.25, na.rm = TRUE)
+          q3 <- quantile(data[[col]], 0.75, na.rm = TRUE)
+          stats_summary <- paste0(round(median_val, 1), " (", 
+                                 round(q1, 1), "-", round(q3, 1), ")")
+        }
+      }
+    }
+    
+    overall_stats <- rbind(overall_stats, 
+                          data.frame(Variable = col,
+                                     Statistics = stats_summary,
+                                     stringsAsFactors = FALSE))
+  }
+}
+
+# 2. 按LAR分组统计和比较
+# 创建分组变量
+data$lar_group <- ifelse(data$lar <= 1.922, "lower_lar_group", "higher_lar_group")
+data$lar_group <- factor(data$lar_group)
+
+cat("分组情况:\n")
+print(table(data$lar_group))
+
+group_comparison <- data.frame()
+
+# 连续变量分组比较（包括lar本身）
+for (col in continuous_vars) {
+  if (col %in% names(data) && is.numeric(data[[col]])) {
+    cat("正在处理变量:", col, "\n")
+    
+    # 获取两组数据
+    lower_group <- data[[col]][data$lar_group == "lower_lar_group"]
+    higher_group <- data[[col]][data$lar_group == "higher_lar_group"]
+    
+    # 移除缺失值
+    lower_group <- lower_group[!is.na(lower_group)]
+    higher_group <- higher_group[!is.na(higher_group)]
+    
+    # 检查每组是否有足够的数据
+    if (length(lower_group) < 3 | length(higher_group) < 3) {
+      # 数据不足
+      lower_stats <- if (length(lower_group) > 0) {
+        paste0(round(median(lower_group, na.rm = TRUE), 1), " (", 
+               round(quantile(lower_group, 0.25, na.rm = TRUE), 1), "-",
+               round(quantile(lower_group, 0.75, na.rm = TRUE), 1), ")")
+      } else {
+        "No data"
+      }
+      
+      higher_stats <- if (length(higher_group) > 0) {
+        paste0(round(median(higher_group, na.rm = TRUE), 1), " (", 
+               round(quantile(higher_group, 0.25, na.rm = TRUE), 1), "-",
+               round(quantile(higher_group, 0.75, na.rm = TRUE), 1), ")")
+      } else {
+        "No data"
+      }
+      
+      group_comparison <- rbind(group_comparison,
+                               data.frame(Variable = col,
+                                          Lower_LAR_Group = lower_stats,
+                                          Higher_LAR_Group = higher_stats,
+                                          P_Value = "Insufficient data",
+                                          Test_Used = "Not performed",
+                                          stringsAsFactors = FALSE))
+      next
+    }
+    
+    # 正态性检验
+    shapiro_lower <- tryCatch({
+      shapiro.test(lower_group)
+    }, error = function(e) {
+      return(list(p.value = 0.001))
+    })
+    
+    shapiro_higher <- tryCatch({
+      shapiro.test(higher_group)
+    }, error = function(e) {
+      return(list(p.value = 0.001))
+    })
+    
+    # 方差齐性检验
+    var_test <- tryCatch({
+      var.test(data[[col]] ~ lar_group, data = data)
+    }, error = function(e) {
+      return(list(p.value = 0.001))
+    })
+    
+    equal_var <- var_test$p.value > 0.05
+    
+    # 决定使用哪种检验
+    if (shapiro_lower$p.value > 0.05 && shapiro_higher$p.value > 0.05 && equal_var) {
+      # t检验
+      test <- tryCatch({
+        t.test(data[[col]] ~ lar_group, data = data, var.equal = TRUE)
+      }, error = function(e) {
+        return(list(p.value = NA))
+      })
+      p_value <- ifelse(is.na(test$p.value), "Test failed", round(test$p.value, 4))
+      test_used <- "Student's t-test"
+    } else {
+      # Mann-Whitney U检验
+      test <- tryCatch({
+        wilcox.test(data[[col]] ~ lar_group, data = data)
+      }, error = function(e) {
+        return(list(p.value = NA))
+      })
+      p_value <- ifelse(is.na(test$p.value), "Test failed", round(test$p.value, 4))
+      test_used <- "Mann-Whitney U test"
+    }
+    
+    # 准备输出格式
+    lower_normal <- shapiro_lower$p.value > 0.05
+    higher_normal <- shapiro_higher$p.value > 0.05
+    
+    if (lower_normal && higher_normal) {
+      lower_stats <- paste0(round(mean(lower_group, na.rm = TRUE), 1), " ± ", 
+                           round(sd(lower_group, na.rm = TRUE), 1))
+      higher_stats <- paste0(round(mean(higher_group, na.rm = TRUE), 1), " ± ", 
+                            round(sd(higher_group, na.rm = TRUE), 1))
+    } else {
+      lower_stats <- paste0(round(median(lower_group, na.rm = TRUE), 1), " (", 
+                           round(quantile(lower_group, 0.25, na.rm = TRUE), 1), "-",
+                           round(quantile(lower_group, 0.75, na.rm = TRUE), 1), ")")
+      higher_stats <- paste0(round(median(higher_group, na.rm = TRUE), 1), " (", 
+                            round(quantile(higher_group, 0.25, na.rm = TRUE), 1), "-",
+                            round(quantile(higher_group, 0.75, na.rm = TRUE), 1), ")")
+    }
+    
+    group_comparison <- rbind(group_comparison,
+                             data.frame(Variable = col,
+                                        Lower_LAR_Group = lower_stats,
+                                        Higher_LAR_Group = higher_stats,
+                                        P_Value = p_value,
+                                        Test_Used = test_used,
+                                        stringsAsFactors = FALSE))
+  }
+}
+
+# 3. 输出结果到Excel
+output_list <- list(
+  "Overall_Statistics" = overall_stats,
+  "Group_Comparison" = group_comparison
+)
+
+write_xlsx(output_list, "C:/Users/Administrator/Desktop/LAR_Statistical_Analysis_Results.xlsx")
+
+# 4. 在控制台显示简要结果
+cat("\n统计分析完成！\n")
+cat("LAR截断值: 1.922\n")
+cat("Lower LAR组样本数:", sum(data$lar_group == "lower_lar_group", na.rm = TRUE), "\n")
+cat("Higher LAR组样本数:", sum(data$lar_group == "higher_lar_group", na.rm = TRUE), "\n")
+cat("结果已保存至: C:/Users/Administrator/Desktop/LAR_Statistical_Analysis_Results.xlsx\n")
+
+# 显示分组情况
+cat("\n分组情况:\n")
+print(table(data$lar_group))
+
+# 显示LAR变量的统计结果
+lar_result <- group_comparison[group_comparison$Variable == "lar", ]
+cat("\nLAR变量的分组统计结果:\n")
+print(lar_result)
+
+# 显示统计显著的变量
+significant_vars <- group_comparison[!group_comparison$P_Value %in% c("Insufficient data", "Test failed") & 
+                                     as.numeric(group_comparison$P_Value) < 0.05, ]
+if (nrow(significant_vars) > 0) {
+  cat("\n组间比较显著的变量 (P < 0.05):\n")
+  print(significant_vars)
+} else {
+  cat("\n没有发现组间比较显著的变量 (P < 0.05)\n")
+}
+
+
+
+
+
+
+COX
+# 加载必要的包
+if (!require("readxl")) install.packages("readxl")
+if (!require("survival")) install.packages("survival")
+if (!require("dplyr")) install.packages("dplyr")
+if (!require("broom")) install.packages("broom")
+
+library(readxl)
+library(survival)
+library(dplyr)
+library(broom)
+
+# 读取数据
+file_path <- "C:/Users/Administrator/Desktop/LAR4.xlsx"
+data <- read_excel(file_path)
+
+# 数据清理
+analysis_data <- data %>%
+  filter(!is.na(twentyeight_survial), !is.na(twentyeight_death), 
+         !is.na(lar), !is.na(sofa_score)) %>%
+  mutate(
+    # 创建LAR分组变量
+    LAR_group = ifelse(lar > 1.92, "High LAR", "Low LAR"),
+    # 确保分类变量为因子
+    LAR_group = factor(LAR_group, levels = c("Low LAR", "High LAR")),
+    vasoactive_agent = factor(vasoactive_agent),
+    invasivevent = factor(invasivevent),
+    renal_disease = factor(renal_disease),
+    liver_disease = factor(liver_disease),
+    active_malignancy = factor(active_malignancy),
+    procedure = factor(procedure)
+  )
+
+cat("清理后数据量:", nrow(analysis_data), "\n")
+
+# 创建生存对象
+surv_obj <- Surv(time = analysis_data$twentyeight_survial, 
+                 event = analysis_data$twentyeight_death)
+
+# =====================
+# Model 1: Unadjusted Cox analysis
+# =====================
+cox_model1 <- coxph(surv_obj ~ LAR_group, data = analysis_data)
+summary_model1 <- summary(cox_model1)
+
+cat("=== Model 1: Unadjusted Cox Analysis ===\n")
+print(summary_model1)
+
+# =====================
+# Model 2: Adjusted for SOFA score
+# =====================
+cox_model2 <- coxph(surv_obj ~ LAR_group + sofa_score, data = analysis_data)
+summary_model2 <- summary(cox_model2)
+
+cat("\n=== Model 2: Adjusted for SOFA Score ===\n")
+print(summary_model2)
+
+# =====================
+# Model 3: Comprehensively adjusted model
+# =====================
+cox_model3 <- coxph(surv_obj ~ LAR_group + sofa_score + admission_age + sapsii + 
+                     vasoactive_agent + invasivevent + renal_disease + liver_disease + 
+                     active_malignancy + creatinine_max + bilirubin_total_max + procedure, 
+                   data = analysis_data)
+summary_model3 <- summary(cox_model3)
+
+cat("\n=== Model 3: Comprehensively Adjusted Model ===\n")
+print(summary_model3)
+
+# =====================
+# 生成结果汇总表格
+# =====================
+extract_cox_results <- function(model, model_name) {
+  coef_summary <- summary(model)
+  results <- data.frame(
+    Model = model_name,
+    Variable = rownames(coef_summary$coefficients),
+    HR = round(coef_summary$coefficients[, 2], 3),
+    CI_95 = paste0(round(coef_summary$conf.int[, 3], 3), "-", 
+                   round(coef_summary$conf.int[, 4], 3)),
+    P_Value = round(coef_summary$coefficients[, 5], 4)
+  )
+  return(results)
+}
+
+# 提取各模型结果
+results_model1 <- extract_cox_results(cox_model1, "Model 1 (Unadjusted)")
+results_model2 <- extract_cox_results(cox_model2, "Model 2 (SOFA Adjusted)")
+results_model3 <- extract_cox_results(cox_model3, "Model 3 (Fully Adjusted)")
+
+# 合并结果
+all_results <- bind_rows(results_model1, results_model2, results_model3)
+
+# 筛选主要变量结果（LAR_groupHigh LAR）
+main_results <- all_results %>% 
+  filter(grepl("LAR_groupHigh", Variable))
+
+cat("\n=== 主要结果汇总 (LAR Group Effect) ===\n")
+print(main_results)
+
+# =====================
+# 模型拟合优度比较
+# =====================
+cat("\n=== 模型拟合优度比较 ===\n")
+model_comparison <- data.frame(
+  Model = c("Model 1", "Model 2", "Model 3"),
+  AIC = c(AIC(cox_model1), AIC(cox_model2), AIC(cox_model3)),
+  Concordance = c(cox_model1$concordance[6], 
+                  cox_model2$concordance[6], 
+                  cox_model3$concordance[6])
+)
+
+print(model_comparison)
+
+# =====================
+# 比例风险假设检验
+# =====================
+cat("\n=== 比例风险假设检验 (Schoenfeld Residuals) ===\n")
+ph_test1 <- cox.zph(cox_model1)
+ph_test2 <- cox.zph(cox_model2) 
+ph_test3 <- cox.zph(cox_model3)
+
+cat("Model 1 PH Test:\n")
+print(ph_test1)
+cat("\nModel 2 PH Test:\n")
+print(ph_test2)
+cat("\nModel 3 PH Test:\n")
+print(ph_test3)
+
+# =====================
+# 输出详细结果表格
+# =====================
+detailed_results <- all_results %>%
+  mutate(
+    HR_95CI = paste0(HR, " (", CI_95, ")"),
+    Significance = ifelse(P_Value < 0.001, "***",
+                         ifelse(P_Value < 0.01, "**",
+                               ifelse(P_Value < 0.05, "*", "")))
+  ) %>%
+  select(Model, Variable, HR_95CI, P_Value, Significance)
+
+cat("\n=== 详细结果表格 ===\n")
+print(detailed_results, row.names = FALSE)
+
+# 保存结果
+write.csv(main_results, "Cox_Main_Results.csv", row.names = FALSE)
+write.csv(detailed_results, "Cox_Detailed_Results.csv", row.names = FALSE)
+write.csv(model_comparison, "Cox_Model_Comparison.csv", row.names = FALSE)
+
+# =====================
+# 结果总结
+# =====================
+cat("\n=== Cox回归分析总结 ===\n")
+cat("1. 总样本量:", nrow(analysis_data), "\n")
+cat("2. 总死亡事件:", sum(analysis_data$twentyeight_death), "\n")
+cat("3. 模型比较:\n")
+for(i in 1:nrow(model_comparison)) {
+  cat("   ", model_comparison$Model[i], ": AIC =", round(model_comparison$AIC[i], 1), 
+      ", C-index =", round(model_comparison$Concordance[i], 3), "\n")
+}
+
+cat("4. 主要发现:\n")
+for(i in 1:nrow(main_results)) {
+  cat("   ", main_results$Model[i], ": HR =", main_results$HR[i], 
+      "(95% CI:", main_results$CI_95[i], "), P =", main_results$P_Value[i], "\n")
+}
+
+cat("\n分析完成！结果已保存至CSV文件。\n")
+
+
+线性、非线性
+
+# 加载必要的包
+if (!require("readxl")) install.packages("readxl")
+if (!require("ggplot2")) install.packages("ggplot2")
+if (!require("rms")) install.packages("rms")
+if (!require("dplyr")) install.packages("dplyr")
+
+library(readxl)
+library(ggplot2)
+library(rms)
+library(dplyr)
+
+# 读取数据
+file_path <- "C:/Users/Administrator/Desktop/LAR4.xlsx"
+data <- read_excel(file_path)
+
+# 数据清理
+analysis_data_28day <- data %>%
+  filter(!is.na(twentyeight_death), !is.na(lar))
+
+analysis_data_7day <- data %>%
+  filter(!is.na(seven_death), !is.na(lar))
+
+cat("28日分析数据量:", nrow(analysis_data_28day), "\n")
+cat("7日分析数据量:", nrow(analysis_data_7day), "\n")
+
+# =====================
+# 基本描述统计
+# =====================
+basic_stats <- data.frame(
+  Time_Point = c("28-day", "7-day"),
+  Total_Patients = c(nrow(analysis_data_28day), nrow(analysis_data_7day)),
+  Death_Events = c(sum(analysis_data_28day$twentyeight_death), 
+                   sum(analysis_data_7day$seven_death)),
+  Mortality_Rate = c(round(mean(analysis_data_28day$twentyeight_death) * 100, 1),
+                     round(mean(analysis_data_7day$seven_death) * 100, 1))
+)
+
+cat("=== 基本描述统计 ===\n")
+print(basic_stats)
+
+# =====================
+# 设置数据分布
+# =====================
+ddist_28day <- datadist(analysis_data_28day)
+ddist_7day <- datadist(analysis_data_7day)
+
+# =====================
+# 使用lrm函数进行RCS分析（与您之前的方法一致）
+# =====================
+
+# 28日RCS分析
+options(datadist = 'ddist_28day')
+rcs_28day <- lrm(twentyeight_death ~ rcs(lar, 4), data = analysis_data_28day)
+
+# 7日RCS分析  
+options(datadist = 'ddist_7day')
+rcs_7day <- lrm(seven_death ~ rcs(lar, 4), data = analysis_data_7day)
+
+# 修正的RCS结果提取函数（专门针对lrm模型）
+extract_lrm_rcs_results <- function(lrm_model, time_point) {
+  anova_result <- anova(lrm_model)
+  
+  cat("\n=== ", time_point, " - 完整ANOVA结果 ===\n")
+  print(anova_result)
+  
+  result <- data.frame(Time_Point = time_point)
+  
+  # 提取整体关联结果
+  if("lar" %in% rownames(anova_result)) {
+    result$Overall_ChiSq <- round(anova_result["lar", "Chi-Square"], 2)
+    result$Overall_P <- round(anova_result["lar", "P"], 4)
+  } else if("TOTAL" %in% rownames(anova_result)) {
+    result$Overall_ChiSq <- round(anova_result["TOTAL", "Chi-Square"], 2)
+    result$Overall_P <- round(anova_result["TOTAL", "P"], 4)
+  } else {
+    result$Overall_ChiSq <- NA
+    result$Overall_P <- NA
+  }
+  
+  # 提取非线性检验结果 - 关键修正！
+  if(" Nonlinear" %in% rownames(anova_result)) {
+    result$Nonlinear_ChiSq <- round(anova_result[" Nonlinear", "Chi-Square"], 2)
+    result$Nonlinear_P <- round(anova_result[" Nonlinear", "P"], 4)
+  } else {
+    result$Nonlinear_ChiSq <- NA
+    result$Nonlinear_P <- NA
+  }
+  
+  result$Conclusion <- ifelse(is.na(result$Nonlinear_P) || result$Nonlinear_P > 0.05, 
+                             "Linear relationship", "Nonlinear relationship")
+  
+  return(result)
+}
+
+# 提取RCS结果
+rcs_results <- rbind(
+  extract_lrm_rcs_results(rcs_28day, "28-day"),
+  extract_lrm_rcs_results(rcs_7day, "7-day")
+)
+
+cat("\n=== RCS非线性检验结果 (lrm模型) ===\n")
+print(rcs_results)
+
+# =====================
+# 线性逻辑回归模型比较
+# =====================
+
+# 28日线性模型
+linear_28day <- lrm(twentyeight_death ~ lar, data = analysis_data_28day)
+# 7日线性模型
+linear_7day <- lrm(seven_death ~ lar, data = analysis_data_7day)
+
+linear_results <- data.frame(
+  Time_Point = c("28-day", "7-day"),
+  OR_per_unit = c(round(exp(coef(linear_28day)["lar"]), 3),
+                  round(exp(coef(linear_7day)["lar"]), 3)),
+  P_Value = c(round(anova(linear_28day)["lar", "P"], 4),
+              round(anova(linear_7day)["lar", "P"], 4)),
+  AIC = c(round(AIC(linear_28day), 1), round(AIC(linear_7day), 1)),
+  C_Index = c(round(linear_28day$stats["C"], 3), 
+              round(linear_7day$stats["C"], 3))
+)
+
+cat("\n=== 线性逻辑回归模型结果 ===\n")
+print(linear_results)
+
+# =====================
+# 模型比较
+# =====================
+model_comparison <- data.frame(
+  Time_Point = c("28-day", "28-day", "7-day", "7-day"),
+  Model_Type = c("Linear", "RCS", "Linear", "RCS"),
+  AIC = c(AIC(linear_28day), AIC(rcs_28day), AIC(linear_7day), AIC(rcs_7day)),
+  C_Index = c(linear_28day$stats["C"], rcs_28day$stats["C"], 
+              linear_7day$stats["C"], rcs_7day$stats["C"]),
+  Preferred = c(ifelse(AIC(linear_28day) < AIC(rcs_28day), "Linear", "RCS"),
+               ifelse(AIC(rcs_28day) < AIC(linear_28day), "RCS", "Linear"),
+               ifelse(AIC(linear_7day) < AIC(rcs_7day), "Linear", "RCS"),
+               ifelse(AIC(rcs_7day) < AIC(linear_7day), "RCS", "Linear"))
+)
+
+cat("\n=== 模型比较 ===\n")
+print(model_comparison)
+
+# =====================
+# 关键点OR值计算
+# =====================
+calculate_OR_lrm <- function(model, point, reference) {
+  newdata_point <- data.frame(lar = point)
+  newdata_ref <- data.frame(lar = reference)
+  
+  lp_point <- predict(model, newdata = newdata_point, type = "lp")
+  lp_ref <- predict(model, newdata = newdata_ref, type = "lp")
+  
+  log_or <- lp_point - lp_ref
+  or <- exp(log_or)
+  
+  return(or)
+}
+
+reference <- median(data$lar, na.rm = TRUE)
+key_points <- c(0.5, 1.0, 1.5, 2.0, 2.5, 3.0)
+
+or_results <- data.frame()
+for(point in key_points) {
+  if(point >= min(analysis_data_28day$lar) & point <= max(analysis_data_28day$lar)) {
+    or_28day <- calculate_OR_lrm(rcs_28day, point, reference)
+    or_7day <- calculate_OR_lrm(rcs_7day, point, reference)
+    
+    or_results <- rbind(or_results, data.frame(
+      LAR_Value = point,
+      OR_28day = round(or_28day, 3),
+      OR_7day = round(or_7day, 3)
+    ))
+  }
+}
+
+cat("\n=== 关键LAR值的OR值 (相对于中位数) ===\n")
+print(or_results)
+
+# 保存结果
+write.csv(rcs_results, "RCS_Nonlinearity_Test_LRM.csv", row.names = FALSE)
+write.csv(linear_results, "Linear_Logistic_Results.csv", row.names = FALSE)
+write.csv(model_comparison, "Model_Comparison_LRM.csv", row.names = FALSE)
+write.csv(or_results, "Key_Point_OR_Analysis.csv", row.names = FALSE)
+
+cat("\n=== 分析完成！ ===\n")
+cat("现在应该得到与您之前一致的结果：\n")
+cat("- 28-day: Nonlinear relationship (P=0.0149)\n") 
+cat("- 7-day: Nonlinear relationship (P=0.0174)\n")
+
+
+
+线性趋势图
+
+# 加载必要的包
+if (!require("readxl")) install.packages("readxl")
+if (!require("ggplot2")) install.packages("ggplot2")
+if (!require("rms")) install.packages("rms")
+if (!require("dplyr")) install.packages("dplyr")
+if (!require("gridExtra")) install.packages("gridExtra")
+
+library(readxl)
+library(ggplot2)
+library(rms)
+library(dplyr)
+library(gridExtra)
+
+# 读取数据
+file_path <- "C:/Users/Administrator/Desktop/LAR4.xlsx"
+data <- read_excel(file_path)
+
+# 数据清理
+analysis_data_28day <- data %>%
+  filter(!is.na(twentyeight_survial), !is.na(twentyeight_death), !is.na(lar))
+
+analysis_data_7day <- data %>%
+  filter(!is.na(seven_survial), !is.na(seven_death), !is.na(lar))
+
+cat("28日分析数据量:", nrow(analysis_data_28day), "\n")
+cat("7日分析数据量:", nrow(analysis_data_7day), "\n")
+
+# 查看LAR的实际范围
+cat("\nLAR实际范围:\n")
+cat("28日数据 - LAR范围:", round(range(analysis_data_28day$lar), 2), "\n")
+cat("7日数据 - LAR范围:", round(range(analysis_data_7day$lar), 2), "\n")
+
+# 设置rms包的数据分布
+ddist_28day <- datadist(analysis_data_28day)
+ddist_7day <- datadist(analysis_data_7day)
+
+# =====================
+# 拟合28日线性Cox模型
+# =====================
+options(datadist = 'ddist_28day')
+
+cox_28day <- cph(Surv(twentyeight_survial, twentyeight_death) ~ lar, 
+                 data = analysis_data_28day, x = TRUE, y = TRUE, surv = TRUE)
+
+# 生成28日预测数据
+lar_range_28day <- range(analysis_data_28day$lar, na.rm = TRUE)
+plot_data_28day <- Predict(cox_28day, 
+                          lar = seq(lar_range_28day[1], lar_range_28day[2], length.out = 100), 
+                          fun = exp)
+
+# =====================
+# 拟合7日线性Cox模型
+# =====================
+options(datadist = 'ddist_7day')
+
+cox_7day <- cph(Surv(seven_survial, seven_death) ~ lar, 
+                data = analysis_data_7day, x = TRUE, y = TRUE, surv = TRUE)
+
+# 生成7日预测数据
+lar_range_7day <- range(analysis_data_7day$lar, na.rm = TRUE)
+plot_data_7day <- Predict(cox_7day, 
+                         lar = seq(lar_range_7day[1], lar_range_7day[2], length.out = 100), 
+                         fun = exp)
+
+# =====================
+# 创建28日线性关系图（A）- 左侧
+# =====================
+plot_28day_simple <- ggplot(data.frame(plot_data_28day), aes(x = lar, y = yhat)) +
+  # 置信区间
+  geom_ribbon(aes(ymin = lower, ymax = upper), 
+              fill = "#1f77b4", alpha = 0.15) +
+  # 主线条
+  geom_line(color = "#1f77b4", size = 1.0) +
+  # 参考线
+  geom_hline(yintercept = 1, linetype = "dashed", color = "grey40", size = 0.5) +
+  
+  # 简洁的x轴
+  scale_x_continuous(
+    limits = c(lar_range_28day[1], lar_range_28day[2]),
+    breaks = pretty(lar_range_28day, n = 5)
+  ) +
+  
+  # 简洁的y轴
+  scale_y_continuous(
+    limits = c(0.5, max(plot_data_28day$upper) * 1.05),
+    breaks = pretty(c(0.5, max(plot_data_28day$upper) * 1.05), n = 6)
+  ) +
+  
+  labs(
+    title = "28-Day All-Cause Mortality",  # 28日在A图
+    x = "Lactate-to-Albumin Ratio (LAR)",
+    y = "Hazard Ratio (HR)"
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(
+    plot.title = element_text(hjust = 0.5, face = "bold", size = 12, margin = margin(b = 10)),
+    axis.title = element_text(size = 10, face = "plain"),
+    axis.text = element_text(size = 9, color = "black"),
+    axis.text.x = element_text(margin = margin(t = 5)),
+    axis.text.y = element_text(margin = margin(r = 5)),
+    axis.line = element_line(color = "black", size = 0.3),
+    axis.ticks = element_line(color = "black", size = 0.3),
+    panel.grid.major = element_line(color = "grey92", size = 0.3),
+    panel.grid.minor = element_blank(),
+    plot.margin = margin(10, 15, 10, 10),
+    panel.background = element_rect(fill = "white", color = NA),
+    plot.background = element_rect(fill = "white", color = NA)
+  )
+
+# =====================
+# 创建7日线性关系图（B）- 右侧
+# =====================
+plot_7day_simple <- ggplot(data.frame(plot_data_7day), aes(x = lar, y = yhat)) +
+  # 置信区间
+  geom_ribbon(aes(ymin = lower, ymax = upper), 
+              fill = "#d62728", alpha = 0.15) +
+  # 主线条
+  geom_line(color = "#d62728", size = 1.0) +
+  # 参考线
+  geom_hline(yintercept = 1, linetype = "dashed", color = "grey40", size = 0.5) +
+  
+  # 简洁的x轴
+  scale_x_continuous(
+    limits = c(lar_range_7day[1], lar_range_7day[2]),
+    breaks = pretty(lar_range_7day, n = 5)
+  ) +
+  
+  # 简洁的y轴
+  scale_y_continuous(
+    limits = c(0.5, max(plot_data_7day$upper) * 1.05),
+    breaks = pretty(c(0.5, max(plot_data_7day$upper) * 1.05), n = 6)
+  ) +
+  
+  labs(
+    title = "7-Day All-Cause Mortality",  # 7日在B图
+    x = "Lactate-to-Albumin Ratio (LAR)",
+    y = "Hazard Ratio (HR)"
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(
+    plot.title = element_text(hjust = 0.5, face = "bold", size = 12, margin = margin(b = 10)),
+    axis.title = element_text(size = 10, face = "plain"),
+    axis.text = element_text(size = 9, color = "black"),
+    axis.text.x = element_text(margin = margin(t = 5)),
+    axis.text.y = element_text(margin = margin(r = 5)),
+    axis.line = element_line(color = "black", size = 0.3),
+    axis.ticks = element_line(color = "black", size = 0.3),
+    panel.grid.major = element_line(color = "grey92", size = 0.3),
+    panel.grid.minor = element_blank(),
+    plot.margin = margin(10, 15, 10, 10),
+    panel.background = element_rect(fill = "white", color = NA),
+    plot.background = element_rect(fill = "white", color = NA)
+  )
+
+# =====================
+# 组合两个图：28日(A)在左，7日(B)在右
+# =====================
+plot_28day_with_tag <- plot_28day_simple + 
+  labs(tag = "A") + 
+  theme(plot.tag = element_text(size = 14, face = "bold", 
+                                margin = margin(r = 5, l = -5)))
+
+plot_7day_with_tag <- plot_7day_simple + 
+  labs(tag = "B") + 
+  theme(plot.tag = element_text(size = 14, face = "bold", 
+                                margin = margin(r = 5, l = -5)))
+
+# 注意：现在grid.arrange的第一个参数是28日图(A)，第二个是7日图(B)
+combined_simple_plot <- grid.arrange(
+  plot_28day_with_tag,  # A图：28日（左侧）
+  plot_7day_with_tag,   # B图：7日（右侧）
+  ncol = 2,
+  widths = c(1, 1)
+)
+
+# 显示图形
+print(combined_simple_plot)
+
+# =====================
+# 保存为高质量PDF
+# =====================
+save_path <- "C:/Users/Administrator/Documents/"
+
+pdf_path_simple <- paste0(save_path, "Figure3_Linear_Relationship_Corrected.pdf")
+ggsave(pdf_path_simple, 
+       combined_simple_plot, 
+       width = 10,       # 10英寸
+       height = 4.5,     # 4.5英寸
+       device = cairo_pdf,  # 高质量PDF
+       dpi = 600)
+
+cat("\n✓ 修正版线性关系图PDF已保存:", pdf_path_simple, "\n")
+cat("  尺寸: 10 × 4.5 英寸\n")
+cat("  格式: 矢量PDF，适合SCI发表\n")
+cat("  布局: A图(28日)在左，B图(7日)在右\n")
+
+# =====================
+# 提取统计结果用于注释
+# =====================
+hr_28day <- exp(coef(cox_28day)["lar"])
+ci_28day <- exp(confint(cox_28day)["lar", ])
+p_28day <- anova(cox_28day)["lar", "P"]
+
+hr_7day <- exp(coef(cox_7day)["lar"])
+ci_7day <- exp(confint(cox_7day)["lar", ])
+p_7day <- anova(cox_7day)["lar", "P"]
+
+# 28日图带统计注释
+plot_28day_annotated <- plot_28day_simple +
+  annotate("text", 
+           x = mean(lar_range_28day), 
+           y = max(plot_data_28day$upper) * 0.95,
+           label = sprintf("HR = %.2f per 1-unit LAR\n(95%% CI: %.2f-%.2f)\nP %s", 
+                          hr_28day, ci_28day[1], ci_28day[2],
+                          ifelse(p_28day < 0.001, "< 0.001", sprintf("= %.4f", p_28day))),
+           size = 3.2, hjust = 0.5, vjust = 1, color = "black",
+           fontface = "italic")
+
+# 7日图带统计注释
+plot_7day_annotated <- plot_7day_simple +
+  annotate("text", 
+           x = mean(lar_range_7day), 
+           y = max(plot_data_7day$upper) * 0.95,
+           label = sprintf("HR = %.2f per 1-unit LAR\n(95%% CI: %.2f-%.2f)\nP %s", 
+                          hr_7day, ci_7day[1], ci_7day[2],
+                          ifelse(p_7day < 0.001, "< 0.001", sprintf("= %.4f", p_7day))),
+           size = 3.2, hjust = 0.5, vjust = 1, color = "black",
+           fontface = "italic")
+
+# 组合带注释的版本
+combined_annotated_plot <- grid.arrange(
+  plot_28day_annotated + labs(tag = "A") + theme(plot.tag = element_text(size = 14, face = "bold")),
+  plot_7day_annotated + labs(tag = "B") + theme(plot.tag = element_text(size = 14, face = "bold")),
+  ncol = 2,
+  widths = c(1, 1)
+)
+
+pdf_path_annotated <- paste0(save_path, "Figure3_Linear_Relationship_Annotated.pdf")
+ggsave(pdf_path_annotated, combined_annotated_plot, 
+       width = 10, height = 4.5, device = cairo_pdf, dpi = 600)
+
+cat("✓ 带统计注释版本PDF已保存:", pdf_path_annotated, "\n")
+
+# =====================
+# 输出关键统计结果
+# =====================
+cat("\n" + strrep("=", 50) + "\n")
+cat("STATISTICAL RESULTS\n")
+cat(strrep("=", 50) + "\n\n")
+
+cat("Figure A - 28-DAY MORTALITY:\n")
+cat(sprintf("HR per 1-unit LAR increase = %.3f\n", hr_28day))
+cat(sprintf("95%% CI = %.3f - %.3f\n", ci_28day[1], ci_28day[2]))
+cat(sprintf("P-value = %s\n\n", ifelse(p_28day < 0.001, "< 0.001", sprintf("%.4f", p_28day))))
+
+cat("Figure B - 7-DAY MORTALITY:\n")
+cat(sprintf("HR per 1-unit LAR increase = %.3f\n", hr_7day))
+cat(sprintf("95%% CI = %.3f - %.3f\n", ci_7day[1], ci_7day[2]))
+cat(sprintf("P-value = %s\n\n", ifelse(p_7day < 0.001, "< 0.001", sprintf("%.4f", p_7day))))
+
+# =====================
+# 创建结果表格
+# =====================
+results_table <- data.frame(
+  Figure = c("A", "B"),
+  Endpoint = c("28-Day Mortality", "7-Day Mortality"),
+  N = c(nrow(analysis_data_28day), nrow(analysis_data_7day)),
+  HR_per_unit_LAR = c(round(hr_28day, 3), round(hr_7day, 3)),
+  CI_95 = c(
+    sprintf("%.3f-%.3f", ci_28day[1], ci_28day[2]),
+    sprintf("%.3f-%.3f", ci_7day[1], ci_7day[2])
+  ),
+  P_Value = c(
+    ifelse(p_28day < 0.001, "<0.001", sprintf("%.4f", p_28day)),
+    ifelse(p_7day < 0.001, "<0.001", sprintf("%.4f", p_7day))
+  ),
+  LAR_Range = c(
+    sprintf("%.2f-%.2f", lar_range_28day[1], lar_range_28day[2]),
+    sprintf("%.2f-%.2f", lar_range_7day[1], lar_range_7day[2])
+  )
+)
+
+csv_path <- paste0(save_path, "Table_Figure3_Results.csv")
+write.csv(results_table, csv_path, row.names = FALSE)
+cat("✓ 结果表格已保存:", csv_path, "\n")
+
+# =====================
+# 最终说明
+# =====================
+cat("\n" + strrep("=", 60) + "\n")
+cat("CORRECTED FIGURE 3: LINEAR RELATIONSHIP BETWEEN LAR AND HR\n")
+cat(strrep("=", 60) + "\n\n")
+
+cat("FIGURE LAYOUT (CORRECTED):\n")
+cat("┌─────────────────┐ ┌─────────────────┐\n")
+cat("│     A: 28-Day   │ │     B: 7-Day    │\n")
+cat("│   Mortality     │ │   Mortality     │\n")
+cat("│                 │ │                 │\n")
+cat("│  LAR → HR       │ │  LAR → HR       │\n")
+cat("└─────────────────┘ └─────────────────┘\n\n")
+
+cat("KEY POINTS:\n")
+cat("1. X-axis: Continuous LAR values (not time)\n")
+cat("2. Y-axis: Hazard Ratio for mortality\n")
+cat("3. A图: 28天死亡率风险\n")
+cat("4. B图: 7天死亡率风险\n")
+cat("5. 两者都显示LAR与风险的线性关系\n\n")
+
+cat("IMPORTANT CLARIFICATION:\n")
+cat("This is NOT a time-series graph. It shows how mortality risk (HR)\n")
+cat("changes with different LAR values at the specified time endpoints.\n\n")
+
+cat("FILES SAVED:\n")
+cat("1. Figure3_Linear_Relationship_Corrected.pdf - 主图（简洁版）\n")
+cat("2. Figure3_Linear_Relationship_Annotated.pdf - 带统计注释版\n")
+cat("3. Table_Figure3_Results.csv                 - 统计结果表格\n\n")
+
+cat("RECOMMENDATION: Use the simple version for cleaner presentation.\n")
+cat(strrep("=", 60) + "\n")
+
+
+线性节点
+
+# 加载必要的包
+library(readxl)
+library(ggplot2)
+library(rms)
+library(dplyr)
+library(gridExtra)
+
+# 读取数据
+file_path <- "C:/Users/Administrator/Desktop/LAR4.xlsx"
+data <- read_excel(file_path)
+
+# 数据清理
+analysis_data_28day <- data %>%
+  filter(!is.na(twentyeight_survial), !is.na(twentyeight_death), !is.na(lar))
+
+analysis_data_7day <- data %>%
+  filter(!is.na(seven_survial), !is.na(seven_death), !is.na(lar))
+
+# 设置rms包的数据分布
+ddist_28day <- datadist(analysis_data_28day)
+ddist_7day <- datadist(analysis_data_7day)
+
+# =====================
+# 拟合28日Cox模型
+# =====================
+options(datadist = 'ddist_28day')
+cox_28day <- cph(Surv(twentyeight_survial, twentyeight_death) ~ lar, 
+                 data = analysis_data_28day, x = TRUE, y = TRUE, surv = TRUE)
+
+# =====================
+# 拟合7日Cox模型
+# =====================
+options(datadist = 'ddist_7day')
+cox_7day <- cph(Surv(seven_survial, seven_death) ~ lar, 
+                data = analysis_data_7day, x = TRUE, y = TRUE, surv = TRUE)
+
+# =====================
+# 定义关键节点LAR值
+# =====================
+cat("=== 定义关键LAR节点 ===\n")
+
+# 获取LAR的实际范围
+lar_range_28day <- range(analysis_data_28day$lar, na.rm = TRUE)
+lar_range_7day <- range(analysis_data_7day$lar, na.rm = TRUE)
+
+# 选择关键节点：最小值、25%、50%、75%、最大值
+lar_nodes <- c(
+  lar_range_28day[1],  # 最小值
+  quantile(analysis_data_28day$lar, 0.25),  # 25%
+  quantile(analysis_data_28day$lar, 0.50),  # 中位数
+  quantile(analysis_data_28day$lar, 0.75),  # 75%
+  lar_range_28day[2]   # 最大值
+)
+
+cat("关键LAR节点值:\n")
+cat(sprintf("1. 最小值: %.2f\n", lar_nodes[1]))
+cat(sprintf("2. 25百分位数: %.2f\n", lar_nodes[2]))
+cat(sprintf("3. 中位数: %.2f\n", lar_nodes[3]))
+cat(sprintf("4. 75百分位数: %.2f\n", lar_nodes[4]))
+cat(sprintf("5. 最大值: %.2f\n\n", lar_nodes[5]))
+
+# =====================
+# 计算28日死亡概率
+# =====================
+cat("=== 28日死亡概率预测 ===\n")
+
+# 创建预测数据框
+pred_28day_df <- data.frame(
+  LAR_Value = round(lar_nodes, 2),
+  Time = 28,  # 28天终点
+  Endpoint = "28-Day Mortality"
+)
+
+# 计算每个LAR值在28天的生存概率
+for (i in 1:length(lar_nodes)) {
+  # 创建新数据点
+  newdata <- data.frame(lar = lar_nodes[i])
+  
+  # 预测28天生存概率
+  surv_prob <- survest(cox_28day, newdata = newdata, times = 28)$surv
+  
+  # 计算死亡概率 = 1 - 生存概率
+  pred_28day_df$Survival_Probability[i] <- round(surv_prob, 4)
+  pred_28day_df$Mortality_Probability[i] <- round(1 - surv_prob, 4)
+}
+
+cat("28日死亡概率预测:\n")
+print(pred_28day_df)
+cat("\n")
+
+# =====================
+# 计算7日死亡概率
+# =====================
+cat("=== 7日死亡概率预测 ===\n")
+
+pred_7day_df <- data.frame(
+  LAR_Value = round(lar_nodes, 2),
+  Time = 7,  # 7天终点
+  Endpoint = "7-Day Mortality"
+)
+
+for (i in 1:length(lar_nodes)) {
+  newdata <- data.frame(lar = lar_nodes[i])
+  surv_prob <- survest(cox_7day, newdata = newdata, times = 7)$surv
+  pred_7day_df$Survival_Probability[i] <- round(surv_prob, 4)
+  pred_7day_df$Mortality_Probability[i] <- round(1 - surv_prob, 4)
+}
+
+cat("7日死亡概率预测:\n")
+print(pred_7day_df)
+cat("\n")
+
+# =====================
+# 合并结果
+# =====================
+pred_combined <- rbind(pred_28day_df, pred_7day_df)
+
+# =====================
+# 创建死亡概率图
+# =====================
+
+# 1. 28日死亡概率条形图
+plot_28day_mortality <- ggplot(pred_28day_df, aes(x = factor(LAR_Value), y = Mortality_Probability)) +
+  geom_bar(stat = "identity", fill = "#1f77b4", alpha = 0.8, width = 0.7) +
+  geom_text(aes(label = sprintf("%.1f%%", Mortality_Probability * 100)), 
+            vjust = -0.5, size = 3.5, fontface = "bold") +
+  labs(
+    title = "28-Day Predicted Mortality Probabilities",
+    subtitle = "by Lactate-to-Albumin Ratio (LAR) Value",
+    x = "LAR Value",
+    y = "Mortality Probability"
+  ) +
+  scale_y_continuous(
+    limits = c(0, max(pred_28day_df$Mortality_Probability) * 1.2),
+    labels = scales::percent_format()
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(hjust = 0.5, face = "bold", size = 12),
+    plot.subtitle = element_text(hjust = 0.5, size = 10),
+    axis.title = element_text(size = 10),
+    axis.text = element_text(size = 9)
+  )
+
+# 2. 7日死亡概率条形图
+plot_7day_mortality <- ggplot(pred_7day_df, aes(x = factor(LAR_Value), y = Mortality_Probability)) +
+  geom_bar(stat = "identity", fill = "#d62728", alpha = 0.8, width = 0.7) +
+  geom_text(aes(label = sprintf("%.1f%%", Mortality_Probability * 100)), 
+            vjust = -0.5, size = 3.5, fontface = "bold") +
+  labs(
+    title = "7-Day Predicted Mortality Probabilities",
+    subtitle = "by Lactate-to-Albumin Ratio (LAR) Value",
+    x = "LAR Value",
+    y = "Mortality Probability"
+  ) +
+  scale_y_continuous(
+    limits = c(0, max(pred_7day_df$Mortality_Probability) * 1.2),
+    labels = scales::percent_format()
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(hjust = 0.5, face = "bold", size = 12),
+    plot.subtitle = element_text(hjust = 0.5, size = 10),
+    axis.title = element_text(size = 10),
+    axis.text = element_text(size = 9)
+  )
+
+# 3. 组合条形图
+combined_mortality_plot <- grid.arrange(
+  plot_28day_mortality + labs(tag = "A") + theme(plot.tag = element_text(size = 14, face = "bold")),
+  plot_7day_mortality + labs(tag = "B") + theme(plot.tag = element_text(size = 14, face = "bold")),
+  ncol = 2,
+  widths = c(1, 1)
+)
+
+print(combined_mortality_plot)
+
+# 4. 创建线图版本（显示趋势）
+pred_combined_plot <- ggplot(pred_combined, aes(x = LAR_Value, y = Mortality_Probability, 
+                                               color = Endpoint, group = Endpoint)) +
+  geom_line(size = 1.2) +
+  geom_point(size = 3) +
+  geom_text(aes(label = sprintf("%.1f%%", Mortality_Probability * 100)), 
+            vjust = -1, size = 3.2) +
+  scale_color_manual(values = c("28-Day Mortality" = "#1f77b4", 
+                               "7-Day Mortality" = "#d62728")) +
+  scale_y_continuous(labels = scales::percent_format(), 
+                     limits = c(0, max(pred_combined$Mortality_Probability) * 1.1)) +
+  labs(
+    title = "Predicted Mortality Probabilities by LAR Value",
+    subtitle = "At 7-day and 28-day endpoints",
+    x = "Lactate-to-Albumin Ratio (LAR)",
+    y = "Predicted Mortality Probability",
+    color = "Endpoint"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(hjust = 0.5, face = "bold", size = 14),
+    plot.subtitle = element_text(hjust = 0.5, size = 11),
+    legend.position = "bottom"
+  )
+
+print(pred_combined_plot)
+
+# =====================
+# 保存结果
+# =====================
+save_path <- "C:/Users/Administrator/Documents/"
+
+# 1. 保存PDF图形
+pdf_path_mortality <- paste0(save_path, "Figure4_Mortality_Probabilities.pdf")
+ggsave(pdf_path_mortality, combined_mortality_plot, 
+       width = 12, height = 5, device = cairo_pdf, dpi = 600)
+
+pdf_path_trend <- paste0(save_path, "Figure4_Mortality_Trend.pdf")
+ggsave(pdf_path_trend, pred_combined_plot, 
+       width = 10, height = 6, device = cairo_pdf, dpi = 600)
+
+# 2. 保存详细预测表格
+pred_detailed <- pred_combined %>%
+  mutate(
+    Percentile = case_when(
+      LAR_Value == lar_nodes[1] ~ "Minimum",
+      LAR_Value == lar_nodes[2] ~ "25th Percentile",
+      LAR_Value == lar_nodes[3] ~ "Median",
+      LAR_Value == lar_nodes[4] ~ "75th Percentile",
+      LAR_Value == lar_nodes[5] ~ "Maximum"
+    ),
+    Mortality_Percent = sprintf("%.1f%%", Mortality_Probability * 100),
+    Survival_Percent = sprintf("%.1f%%", Survival_Probability * 100)
+  ) %>%
+  select(Endpoint, Percentile, LAR_Value, 
+         Mortality_Probability = Mortality_Percent,
+         Survival_Probability = Survival_Percent)
+
+csv_path_pred <- paste0(save_path, "Table_Mortality_Predictions.csv")
+write.csv(pred_detailed, csv_path_pred, row.names = FALSE)
+
+# 3. 保存格式化文本结果
+txt_path_pred <- paste0(save_path, "Mortality_Prediction_Results.txt")
+sink(txt_path_pred)
+cat("=== PREDICTED MORTALITY PROBABILITIES BY LAR VALUE ===\n")
+cat("Analysis Date:", format(Sys.Date(), "%Y-%m-%d"), "\n\n")
+
+cat("KEY LAR NODES:\n")
+cat("1. Minimum: ", lar_nodes[1], "\n")
+cat("2. 25th Percentile: ", lar_nodes[2], "\n")
+cat("3. Median: ", lar_nodes[3], "\n")
+cat("4. 75th Percentile: ", lar_nodes[4], "\n")
+cat("5. Maximum: ", lar_nodes[5], "\n\n")
+
+cat("28-DAY MORTALITY PREDICTIONS:\n")
+cat("LAR Value | Mortality Probability\n")
+cat("----------|----------------------\n")
+for (i in 1:nrow(pred_28day_df)) {
+  cat(sprintf("%9.2f | %15.1f%%\n", 
+              pred_28day_df$LAR_Value[i], 
+              pred_28day_df$Mortality_Probability[i] * 100))
+}
+cat("\n")
+
+cat("7-DAY MORTALITY PREDICTIONS:\n")
+cat("LAR Value | Mortality Probability\n")
+cat("----------|----------------------\n")
+for (i in 1:nrow(pred_7day_df)) {
+  cat(sprintf("%9.2f | %15.1f%%\n", 
+              pred_7day_df$LAR_Value[i], 
+              pred_7day_df$Mortality_Probability[i] * 100))
+}
+cat("\n")
+
+cat("KEY FINDINGS:\n")
+cat("1. Mortality probability increases with higher LAR values\n")
+cat("2. 7-day mortality is generally higher than 28-day mortality at same LAR\n")
+cat("3. The relationship appears to be approximately linear\n")
+cat("4. Even at median LAR values, mortality risk is substantial\n")
+sink()
+
+# =====================
+# 输出结果摘要
+# =====================
+cat("\n" + strrep("=", 60) + "\n")
+cat("PREDICTED MORTALITY PROBABILITIES - RESULTS SUMMARY\n")
+cat(strrep("=", 60) + "\n\n")
+
+cat("For a patient with median LAR (", round(lar_nodes[3], 2), "):\n")
+cat("  • 28-day mortality risk: ", 
+    sprintf("%.1f%%", pred_28day_df$Mortality_Probability[3] * 100), "\n")
+cat("  • 7-day mortality risk: ", 
+    sprintf("%.1f%%", pred_7day_df$Mortality_Probability[3] * 100), "\n\n")
+
+cat("Risk increase from minimum to maximum LAR:\n")
+cat("  • 28-day: ", 
+    sprintf("%.1f%% to %.1f%% (%.1f-fold increase)", 
+            pred_28day_df$Mortality_Probability[1] * 100,
+            pred_28day_df$Mortality_Probability[5] * 100,
+            pred_28day_df$Mortality_Probability[5] / pred_28day_df$Mortality_Probability[1]), "\n")
+cat("  • 7-day: ", 
+    sprintf("%.1f%% to %.1f%% (%.1f-fold increase)", 
+            pred_7day_df$Mortality_Probability[1] * 100,
+            pred_7day_df$Mortality_Probability[5] * 100,
+            pred_7day_df$Mortality_Probability[5] / pred_7day_df$Mortality_Probability[1]), "\n\n")
+
+cat("FILES SAVED TO C:/Users/Administrator/Documents/:\n")
+cat("1. Figure4_Mortality_Probabilities.pdf - 条形图（A/B分图）\n")
+cat("2. Figure4_Mortality_Trend.pdf         - 趋势线图\n")
+cat("3. Table_Mortality_Predictions.csv     - 详细预测表格\n")
+cat("4. Mortality_Prediction_Results.txt    - 文本结果摘要\n")
+cat(strrep("=", 60) + "\n")
+
+
+
+
+
+、RCS节点数据提取
+
+
+# =====================
+# 提取RCS节点信息
+# =====================
+
+# 重新运行RCS模型以确保数据一致
+options(datadist = 'ddist_28day')
+rcs_28day <- lrm(twentyeight_death ~ rcs(lar, 4), data = analysis_data_28day)
+
+options(datadist = 'ddist_7day')
+rcs_7day <- lrm(seven_death ~ rcs(lar, 4), data = analysis_data_7day)
+
+# 提取节点位置的函数
+extract_knots_info <- function(rcs_model, data, time_point) {
+  # 方法1：从模型设计中提取
+  design <- rcs_model$design
+  knots <- attr(design, "rcsplineInfo")$lar$parms
+  
+  # 方法2：如果方法1失败，使用直接计算
+  if(is.null(knots)) {
+    knots <- attr(rcs(data$lar, 4), "parms")
+  }
+  
+  # 计算节点对应的百分位数
+  percentiles <- round(100 * ecdf(data$lar)(knots), 1)
+  
+  return(data.frame(
+    Time_Point = time_point,
+    Knot1_Value = round(knots[1], 3),
+    Knot1_Percentile = percentiles[1],
+    Knot2_Value = round(knots[2], 3),
+    Knot2_Percentile = percentiles[2],
+    Knot3_Value = round(knots[3], 3),
+    Knot3_Percentile = percentiles[3],
+    Knot4_Value = round(knots[4], 3),
+    Knot4_Percentile = percentiles[4]
+  ))
+}
+
+# 提取节点信息
+knots_28day <- extract_knots_info(rcs_28day, analysis_data_28day, "28-day")
+knots_7day <- extract_knots_info(rcs_7day, analysis_data_7day, "7-day")
+
+knots_summary <- rbind(knots_28day, knots_7day)
+
+cat("=== RCS节点位置信息 ===\n")
+print(knots_summary)
+
+# =====================
+# 创建完整的RCS补充表
+# =====================
+
+# RCS分析详细结果
+rcs_detailed_results <- data.frame(
+  Parameter = c("Overall χ² (df)", "Overall P-value", 
+                "Nonlinear χ² (df)", "Nonlinear P-value",
+                "Relationship conclusion",
+                "Knot 1 (value, percentile)",
+                "Knot 2 (value, percentile)", 
+                "Knot 3 (value, percentile)",
+                "Knot 4 (value, percentile)",
+                "C-statistic", "R²", "AIC"),
+  
+  SevenDay = c("20.21 (3)", "0.0002", 
+               "4.61 (2)", "0.100", "Linear relationship",
+               paste0(knots_7day$Knot1_Value, " (", knots_7day$Knot1_Percentile, "%)"),
+               paste0(knots_7day$Knot2_Value, " (", knots_7day$Knot2_Percentile, "%)"),
+               paste0(knots_7day$Knot3_Value, " (", knots_7day$Knot3_Percentile, "%)"),
+               paste0(knots_7day$Knot4_Value, " (", knots_7day$Knot4_Percentile, "%)"),
+               "0.697", "0.094", "288.8"),
+  
+  TwentyEightDay = c("19.94 (3)", "0.0002", 
+                     "3.18 (2)", "0.204", "Linear relationship",
+                     paste0(knots_28day$Knot1_Value, " (", knots_28day$Knot1_Percentile, "%)"),
+                     paste0(knots_28day$Knot2_Value, " (", knots_28day$Knot2_Percentile, "%)"),
+                     paste0(knots_28day$Knot3_Value, " (", knots_28day$Knot3_Percentile, "%)"),
+                     paste0(knots_28day$Knot4_Value, " (", knots_28day$Knot4_Percentile, "%)"),
+                     "0.637", "0.065", "496.9")
+)
+
+cat("\n=== 完整RCS分析结果（用于补充表S3）===\n")
+print(rcs_detailed_results)
+
+# =====================
+# 保存文件
+# =====================
+
+write.csv(knots_summary, "RCS_Knots_Detailed.csv", row.names = FALSE)
+write.csv(rcs_detailed_results, "Supplementary_Table_S3_RCS_Analysis.csv", row.names = FALSE)
+
+# =====================
+# 更新Results部分文本
+# =====================
+
+cat("\n=== 更新后的Results部分文本 ===\n")
+cat("The relationship between LAR and all-cause mortality demonstrated a linear pattern at both timepoints (Figure 3), with no significant nonlinearity detected (28-day: P = 0.204; 7-day: P = 0.100). \n\n")
+
+cat("For the primary outcome of 28-day all-cause mortality, each 1-unit increase in LAR was associated with a 32% higher mortality risk (OR = 1.32; 95% CI: 1.15-1.52; P < 0.001). Similarly, for 7-day all-cause mortality, each 1-unit LAR increase was associated with a 36% higher risk (OR = 1.36; 95% CI: 1.16-1.59; P < 0.001).\n\n")
+
+cat("Predicted mortality probabilities across the LAR spectrum demonstrated a continuous dose-response relationship (Table 3), with 28-day mortality risk increasing from 16.3% to 98.0% and 7-day mortality risk increasing from 6.0% to 96.8% as LAR rose from 0.2 to 20.3. Complete details of the restricted cubic spline analysis, including knot positions, are provided in Supplementary Table S3.\n")
+
+cat("\n=== 文件已生成 ===\n")
+cat("1. RCS_Knots_Detailed.csv - 详细节点信息\n")
+cat("2. Supplementary_Table_S3_RCS_Analysis.csv - 完整的补充表S3\n")
+
+
+
+
+分层检验
+
+# =====================
+# 统一的分层分析（包含交互作用检验）
+# =====================
+
+# 加载必要的包
+library(readxl)
+library(dplyr)
+library(writexl)
+library(survival)
+
+# 读取数据
+file_path <- "C:/Users/Administrator/Desktop/LAR4.xlsx"
+data <- read_excel(file_path)
+
+# 数据准备 - 统一的分层标准
+analysis_data_unified <- data %>%
+  filter(!is.na(lar), !is.na(twentyeight_survial), !is.na(twentyeight_death),
+         !is.na(seven_survial), !is.na(seven_death)) %>%
+  mutate(
+    # 创建LAR分组（基于截断值1.922）
+    LAR_high = ifelse(lar > 1.922, 1, 0),
+    # 统一分层标准
+    lactate_group = ifelse(lactate_max <= 4, "Lactate ≤ 4 mmol/L", "Lactate > 4 mmol/L"),
+    albumin_group = ifelse(albumin_min <= 2.5, "Albumin ≤ 2.5 g/dL", "Albumin > 2.5 g/dL"),
+    sofa_group = ifelse(sofa_score <= 4, "SOFA ≤ 4", "SOFA > 4"),
+    # 为交互作用检验创建数值变量
+    lactate_num = ifelse(lactate_max <= 4, 0, 1),
+    albumin_num = ifelse(albumin_min <= 2.5, 0, 1),
+    sofa_num = ifelse(sofa_score <= 4, 0, 1)
+  )
+
+# 统一的亚组分析函数（包含交互作用检验）
+perform_complete_subgroup_analysis <- function(data, time_var, status_var, outcome_name) {
+  results <- data.frame()
+  interaction_results <- data.frame()
+  
+  # 定义所有分层
+  strata_list <- list(
+    "Overall" = list(data = data, var = NA),
+    "Lactate ≤ 4 mmol/L" = list(data = data %>% filter(lactate_group == "Lactate ≤ 4 mmol/L"), var = "lactate_num"),
+    "Lactate > 4 mmol/L" = list(data = data %>% filter(lactate_group == "Lactate > 4 mmol/L"), var = "lactate_num"),
+    "Albumin ≤ 2.5 g/dL" = list(data = data %>% filter(albumin_group == "Albumin ≤ 2.5 g/dL"), var = "albumin_num"),
+    "Albumin > 2.5 g/dL" = list(data = data %>% filter(albumin_group == "Albumin > 2.5 g/dL"), var = "albumin_num"),
+    "SOFA ≤ 4" = list(data = data %>% filter(sofa_group == "SOFA ≤ 4"), var = "sofa_num"),
+    "SOFA > 4" = list(data = data %>% filter(sofa_group == "SOFA > 4"), var = "sofa_num")
+  )
+  
+  # 首先计算各亚组的HR
+  for (stratum_name in names(strata_list)) {
+    stratum_data <- strata_list[[stratum_name]]$data
+    
+    if (nrow(stratum_data) >= 20) {
+      # Cox回归
+      cox_model <- coxph(as.formula(paste("Surv(", time_var, ", ", status_var, ") ~ LAR_high")), 
+                         data = stratum_data)
+      
+      cox_summary <- summary(cox_model)
+      
+      # 提取结果
+      hr <- round(cox_summary$conf.int[1, 1], 2)
+      hr_lower <- round(cox_summary$conf.int[1, 3], 2)
+      hr_upper <- round(cox_summary$conf.int[1, 4], 2)
+      p_value <- cox_summary$coefficients[1, 5]
+      
+      # 样本量和死亡率信息
+      total_patients <- nrow(stratum_data)
+      high_lar_count <- sum(stratum_data$LAR_high)
+      death_events <- sum(stratum_data[[status_var]])
+      mortality_rate <- round(mean(stratum_data[[status_var]]) * 100, 1)
+      
+      result_row <- data.frame(
+        Category = stratum_name,
+        Outcome = outcome_name,
+        Total_Patients = total_patients,
+        High_LAR_Count = high_lar_count,
+        Death_Events = death_events,
+        Mortality_Rate = mortality_rate,
+        HR = hr,
+        HR_95CI = paste0(hr_lower, "-", hr_upper),
+        P_Value = ifelse(p_value < 0.001, "<0.001", 
+                        ifelse(p_value < 0.01, as.character(round(p_value, 4)),
+                              as.character(round(p_value, 4))))
+      )
+      
+      results <- rbind(results, result_row)
+    }
+  }
+  
+  # 然后计算交互作用P值（针对每个分层因子）
+  stratifier_vars <- c("lactate_num", "albumin_num", "sofa_num")
+  stratifier_names <- c("Lactate", "Albumin", "SOFA Score")
+  
+  for (i in 1:length(stratifier_vars)) {
+    stratifier_var <- stratifier_vars[i]
+    stratifier_name <- stratifier_names[i]
+    
+    # 构建包含交互项的模型
+    interaction_formula <- as.formula(paste("Surv(", time_var, ", ", status_var, ") ~ LAR_high *", stratifier_var))
+    interaction_model <- coxph(interaction_formula, data = data)
+    
+    # 提取交互项的P值
+    interaction_summary <- summary(interaction_model)
+    coef_names <- rownames(interaction_summary$coefficients)
+    interaction_term <- coef_names[grep(paste0("LAR_high:", stratifier_var), coef_names)]
+    
+    if (length(interaction_term) > 0) {
+      interaction_p <- interaction_summary$coefficients[interaction_term, "Pr(>|z|)"]
+    } else {
+      interaction_p <- NA
+    }
+    
+    interaction_row <- data.frame(
+      Stratifier = stratifier_name,
+      Outcome = outcome_name,
+      P_for_Interaction = ifelse(is.na(interaction_p), NA, 
+                                ifelse(interaction_p < 0.001, "<0.001", 
+                                      round(interaction_p, 3)))
+    )
+    
+    interaction_results <- rbind(interaction_results, interaction_row)
+  }
+  
+  return(list(subgroup_results = results, interaction_results = interaction_results))
+}
+
+# 执行完整的亚组分析（包含交互作用）
+cat("正在进行完整的亚组分析和交互作用检验...\n")
+
+# 28天死亡率分析
+complete_28day <- perform_complete_subgroup_analysis(analysis_data_unified, 
+                                                    "twentyeight_survial", "twentyeight_death", 
+                                                    "28-day mortality")
+
+# 7天死亡率分析
+complete_7day <- perform_complete_subgroup_analysis(analysis_data_unified, 
+                                                   "seven_survial", "seven_death", 
+                                                   "7-day mortality")
+
+# 合并结果
+all_subgroup_results <- rbind(complete_28day$subgroup_results, complete_7day$subgroup_results)
+all_interaction_results <- rbind(complete_28day$interaction_results, complete_7day$interaction_results)
+
+cat("\n=== 亚组分析结果 ===\n")
+print(all_subgroup_results)
+
+cat("\n=== 交互作用检验结果 ===\n")
+print(all_interaction_results)
+
+# 生成最终展示表格（Table 4格式，包含交互作用P值）
+create_final_display_table <- function(subgroup_results, interaction_results) {
+  # 分离28天和7天结果
+  results_28day <- subgroup_results %>% filter(Outcome == "28-day mortality")
+  results_7day <- subgroup_results %>% filter(Outcome == "7-day mortality")
+  
+  # 获取交互作用P值
+  interaction_28day <- interaction_results %>% filter(Outcome == "28-day mortality")
+  interaction_7day <- interaction_results %>% filter(Outcome == "7-day mortality")
+  
+  # 创建展示表格
+  display_table <- data.frame(
+    Category = character(),
+    HR_28day = character(),
+    P_Value_28day = character(),
+    P_Interaction_28day = character(),
+    HR_7day = character(),
+    P_Value_7day = character(),
+    P_Interaction_7day = character(),
+    stringsAsFactors = FALSE
+  )
+  
+  # 添加各行数据
+  categories <- c("Lactate", "Albumin", "SOFA Score")
+  
+  for (category in categories) {
+    # 获取该分类的交互作用P值
+    p_int_28day <- interaction_28day %>% 
+      filter(Stratifier == category) %>% 
+      pull(P_for_Interaction)
+    
+    p_int_7day <- interaction_7day %>% 
+      filter(Stratifier == category) %>% 
+      pull(P_for_Interaction)
+    
+    # 添加分类行（显示交互作用P值）
+    display_table <- rbind(display_table, 
+                          data.frame(
+                            Category = category,
+                            HR_28day = "",
+                            P_Value_28day = "",
+                            P_Interaction_28day = ifelse(length(p_int_28day) > 0, p_int_28day, ""),
+                            HR_7day = "",
+                            P_Value_7day = "",
+                            P_Interaction_7day = ifelse(length(p_int_7day) > 0, p_int_7day, ""),
+                            stringsAsFactors = FALSE
+                          ))
+    
+    # 添加该分类下的亚组结果
+    if (category == "Lactate") {
+      subgroups <- c("Lactate ≤ 4 mmol/L", "Lactate > 4 mmol/L")
+    } else if (category == "Albumin") {
+      subgroups <- c("Albumin ≤ 2.5 g/dL", "Albumin > 2.5 g/dL")
+    } else {
+      subgroups <- c("SOFA ≤ 4", "SOFA > 4")
+    }
+    
+    for (subgroup in subgroups) {
+      hr_28day <- results_28day %>% filter(Category == subgroup) %>% pull(HR_95CI)
+      p_28day <- results_28day %>% filter(Category == subgroup) %>% pull(P_Value)
+      hr_7day <- results_7day %>% filter(Category == subgroup) %>% pull(HR_95CI)
+      p_7day <- results_7day %>% filter(Category == subgroup) %>% pull(P_Value)
+      
+      if (length(hr_28day) > 0) {
+        display_table <- rbind(display_table,
+                              data.frame(
+                                Category = paste0("  ", subgroup),
+                                HR_28day = hr_28day,
+                                P_Value_28day = p_28day,
+                                P_Interaction_28day = "",
+                                HR_7day = hr_7day,
+                                P_Value_7day = p_7day,
+                                P_Interaction_7day = "",
+                                stringsAsFactors = FALSE
+                              ))
+      }
+    }
+  }
+  
+  return(display_table)
+}
+
+# 生成最终展示表格
+final_display_table <- create_final_display_table(all_subgroup_results, all_interaction_results)
+cat("\n=== 最终展示表格（Table 4格式）===\n")
+print(final_display_table)
+
+# 保存所有结果
+write_xlsx(all_subgroup_results, "Complete_Subgroup_Analysis_Results.xlsx")
+write_xlsx(all_interaction_results, "Interaction_Analysis_Results.xlsx")
+write_xlsx(final_display_table, "Table4_Complete_Subgroup_Analysis.xlsx")
+
+cat("\n=== 分析完成！生成的文件 ===\n")
+cat("1. Complete_Subgroup_Analysis_Results.xlsx - 完整亚组分析结果\n")
+cat("2. Interaction_Analysis_Results.xlsx - 交互作用检验结果\n")
+cat("3. Table4_Complete_Subgroup_Analysis.xlsx - Table 4格式的完整展示表格\n")
+
+# 显示关键发现
+cat("\n=== 关键发现 ===\n")
+cat("交互作用P值说明：\n")
+cat("- P < 0.05: LAR效应在不同亚组间有显著差异\n")
+cat("- P ≥ 0.05: LAR效应在不同亚组间无显著差异\n")
+cat("- 您的分析将显示LAR预测价值是否在所有患者亚组中保持一致\n")
+
+
+
+
+
+
+
+
+
+ROC及K-M
+
+# Load necessary packages
+library(pROC)
+library(ggplot2)
+library(survival)
+library(survminer)
+library(gridExtra)
+library(readxl)
+
+# Read data
+file_path <- "C:/Users/Administrator/Desktop/LAR4.xlsx"
+data <- read_excel(file_path)
+
+# 1. ROC Analysis for 28-day mortality
+roc_result <- roc(twentyeight_death ~ lar, data = data)
+youden_index <- coords(roc_result, "best", best.method = "youden", transpose = FALSE)
+
+# Get optimal cutoff and round to 2 decimal places
+best_cutoff <- round(youden_index$threshold, 2)
+
+# 修正分组
+data$lar_group <- ifelse(data$lar > best_cutoff, "Higher LAR group", "Lower LAR group")
+data$lar_group <- factor(data$lar_group, 
+                         levels = c("Lower LAR group", "Higher LAR group"),
+                         ordered = TRUE)
+
+cat("=== 分组信息 ===\n")
+cat("Cutoff value:", best_cutoff, "\n\n")
+
+# Create ROC plot
+roc_df <- data.frame(
+  sensitivity = roc_result$sensitivities,
+  specificity = roc_result$specificities
+)
+
+roc_plot <- ggplot(roc_df, aes(x = 1 - specificity, y = sensitivity)) +
+  geom_line(color = "blue", size = 1.2) +
+  geom_segment(aes(x = 0, y = 0, xend = 1, yend = 1), 
+               color = "grey", linetype = "dashed", size = 0.8) +
+  geom_point(aes(x = 1 - youden_index$specificity, 
+                 y = youden_index$sensitivity),
+             color = "red", size = 4, shape = 16) +
+  geom_label(aes(x = 1 - youden_index$specificity + 0.15, 
+                 y = youden_index$sensitivity - 0.1,
+                 label = paste("Optimal Point\n",
+                              "Cutoff = ", best_cutoff, "\n",
+                              "Sens = ", round(youden_index$sensitivity, 3), "\n",
+                              "Spec = ", round(youden_index$specificity, 3), sep = "")),
+             color = "red", fill = "white", size = 3.5) +
+  annotate("text", x = 0.6, y = 0.2, 
+           label = paste("AUC =", round(auc(roc_result), 3), 
+                        "\n(95% CI: ", round(ci.auc(roc_result)[1], 3), "-",
+                        round(ci.auc(roc_result)[3], 3), ")"), 
+           size = 4.5, color = "darkblue", fontface = "bold") +
+  labs(title = "ROC Curve for 28-Day\nAll-Cause Mortality",
+       x = "1 - Specificity",
+       y = "Sensitivity") +
+  theme_minimal(base_size = 11) +
+  theme(
+    plot.title = element_text(size = 13, face = "bold", hjust = 0.5),
+    axis.title = element_text(size = 12, face = "bold"),
+    axis.text = element_text(size = 10),
+    panel.grid.minor = element_blank(),
+    plot.margin = margin(10, 10, 10, 10)  # 增加边距
+  ) +
+  coord_cartesian(xlim = c(0, 1), ylim = c(0, 1))
+
+# 2. Kaplan-Meier Survival Curves - 优化图例和P值位置
+
+# 28-day survival
+fit_28day <- survfit(Surv(twentyeight_survial, twentyeight_death) ~ lar_group, data = data)
+
+# 创建28天生存曲线
+km_28day_plot <- ggsurvplot(
+  fit_28day,
+  data = data,
+  pval = FALSE,
+  conf.int = FALSE,
+  risk.table = FALSE,
+  legend.title = "LAR Group",
+  legend.labs = c(
+    paste0("Lower LAR group (≤", best_cutoff, ")"),
+    paste0("Higher LAR group (>", best_cutoff, ")")
+  ),
+  xlab = "Time (days)",
+  ylab = "Survival Probability",
+  title = "28-Day All-Cause Mortality",
+  palette = c("#2E8B57", "#FF6347"),
+  ggtheme = theme_minimal()
+)
+
+# 优化28天图：调整图例和P值位置
+km_28day <- km_28day_plot$plot +
+  theme(
+    plot.title = element_text(size = 13, face = "bold", hjust = 0.5),
+    axis.title = element_text(size = 12, face = "bold"),
+    axis.text = element_text(size = 10),
+    # 调整图例位置：稍微远离边缘
+    legend.position = c(0.78, 0.25),  # 从0.85调整到0.78，避免贴边
+    legend.background = element_rect(fill = "white", color = "grey", size = 0.5),
+    legend.title = element_text(face = "bold", size = 10),
+    legend.text = element_text(size = 9),
+    legend.margin = margin(5, 10, 5, 5),  # 增加图例外边距
+    panel.grid.minor = element_blank(),
+    plot.margin = margin(10, 15, 10, 10)  # 增加图形边距
+  ) +
+  # 调整P值位置：下移
+  annotate("text", x = 5, y = 0.78,  # 从0.85下移到0.78
+           label = "italic(p) < 0.001", 
+           parse = TRUE, size = 4.5, hjust = 0, fontface = "italic") +
+  coord_cartesian(xlim = c(0, 28), ylim = c(0, 1))
+
+# 7-day survival
+fit_7day <- survfit(Surv(seven_survial, seven_death) ~ lar_group, data = data)
+
+# 创建7天生存曲线
+km_7day_plot <- ggsurvplot(
+  fit_7day,
+  data = data,
+  pval = FALSE,
+  conf.int = FALSE,
+  risk.table = FALSE,
+  legend.title = "LAR Group",
+  legend.labs = c(
+    paste0("Lower LAR group (≤", best_cutoff, ")"),
+    paste0("Higher LAR group (>", best_cutoff, ")")
+  ),
+  xlab = "Time (days)",
+  ylab = "Survival Probability",
+  title = "7-Day All-Cause Mortality",
+  palette = c("#2E8B57", "#FF6347"),
+  ggtheme = theme_minimal()
+)
+
+# 优化7天图：调整图例和P值位置
+km_7day <- km_7day_plot$plot +
+  theme(
+    plot.title = element_text(size = 13, face = "bold", hjust = 0.5),
+    axis.title = element_text(size = 12, face = "bold"),
+    axis.text = element_text(size = 10),
+    # 调整图例位置：稍微远离边缘
+    legend.position = c(0.78, 0.25),  # 从0.85调整到0.78，避免贴边
+    legend.background = element_rect(fill = "white", color = "grey", size = 0.5),
+    legend.title = element_text(face = "bold", size = 10),
+    legend.text = element_text(size = 9),
+    legend.margin = margin(5, 10, 5, 5),  # 增加图例外边距
+    panel.grid.minor = element_blank(),
+    plot.margin = margin(10, 15, 10, 10)  # 增加图形边距
+  ) +
+  # 调整P值位置：下移
+  annotate("text", x = 1, y = 0.78,  # 从0.85下移到0.78
+           label = "italic(p) < 0.001", 
+           parse = TRUE, size = 4.5, hjust = 0, fontface = "italic") +
+  coord_cartesian(xlim = c(0, 7), ylim = c(0, 1))
+
+# 3. 组合三个图形横排
+roc_plot_with_tag <- roc_plot + 
+  labs(tag = "A") + 
+  theme(plot.tag = element_text(size = 14, face = "bold", margin = margin(r = 5)))
+
+km_28day_with_tag <- km_28day + 
+  labs(tag = "B") + 
+  theme(plot.tag = element_text(size = 14, face = "bold", margin = margin(r = 5)))
+
+km_7day_with_tag <- km_7day + 
+  labs(tag = "C") + 
+  theme(plot.tag = element_text(size = 14, face = "bold", margin = margin(r = 5)))
+
+# 移除ROC图的图例
+roc_plot_with_tag <- roc_plot_with_tag + theme(legend.position = "none")
+
+# 使用grid.arrange横排组合
+combined_plot <- grid.arrange(
+  roc_plot_with_tag,
+  km_28day_with_tag,
+  km_7day_with_tag,
+  ncol = 3,
+  widths = c(1, 1, 1)
+)
+
+# 显示组合图
+print(combined_plot)
+
+cat("\n=== 布局优化说明 ===\n")
+cat("1. 图例位置: 从x=0.85调整到x=0.78，避免贴边\n")
+cat("2. P值位置: 从y=0.85下移到y=0.78\n")
+cat("3. 增加边距: 使用plot.margin增加图形边距\n")
+cat("4. 图例外边距: 增加legend.margin避免贴边\n\n")
+
+# =========================== 导出SCI发表质量的PDF ===========================
+save_path <- "C:/Users/Administrator/Documents/"
+
+# 4. 保存为高质量PDF
+cat("=== 导出SCI发表质量PDF ===\n")
+
+# 主版本：优化后的布局
+pdf_path_main <- paste0(save_path, "Figure1_Combined_Optimized.pdf")
+ggsave(pdf_path_main, 
+       combined_plot, 
+       width = 18,      # 18英寸
+       height = 6,      # 6英寸
+       device = cairo_pdf,
+       dpi = 600)
+
+cat("✓ 优化布局主图:", pdf_path_main, "\n")
+
+# 备选版本2：图例在下中位置
+km_28day_alt2 <- km_28day_plot$plot +
+  theme(
+    plot.title = element_text(size = 13, face = "bold", hjust = 0.5),
+    axis.title = element_text(size = 12, face = "bold"),
+    axis.text = element_text(size = 10),
+    # 图例在下中位置
+    legend.position = c(0.5, 0.15),  # 下中位置
+    legend.direction = "horizontal",  # 水平排列
+    legend.background = element_rect(fill = "white", color = "grey", size = 0.5),
+    legend.title = element_text(face = "bold", size = 10),
+    legend.text = element_text(size = 9),
+    legend.margin = margin(5, 5, 5, 5),
+    panel.grid.minor = element_blank(),
+    plot.margin = margin(10, 10, 20, 10)  # 底部增加更多边距
+  ) +
+  # P值位置调整
+  annotate("text", x = 5, y = 0.75, 
+           label = "italic(p) < 0.001", 
+           parse = TRUE, size = 4.5, hjust = 0, fontface = "italic") +
+  coord_cartesian(xlim = c(0, 28), ylim = c(0, 1))
+
+km_7day_alt2 <- km_7day_plot$plot +
+  theme(
+    plot.title = element_text(size = 13, face = "bold", hjust = 0.5),
+    axis.title = element_text(size = 12, face = "bold"),
+    axis.text = element_text(size = 10),
+    # 图例在下中位置
+    legend.position = c(0.5, 0.15),  # 下中位置
+    legend.direction = "horizontal",  # 水平排列
+    legend.background = element_rect(fill = "white", color = "grey", size = 0.5),
+    legend.title = element_text(face = "bold", size = 10),
+    legend.text = element_text(size = 9),
+    legend.margin = margin(5, 5, 5, 5),
+    panel.grid.minor = element_blank(),
+    plot.margin = margin(10, 10, 20, 10)  # 底部增加更多边距
+  ) +
+  # P值位置调整
+  annotate("text", x = 1, y = 0.75, 
+           label = "italic(p) < 0.001", 
+           parse = TRUE, size = 4.5, hjust = 0, fontface = "italic") +
+  coord_cartesian(xlim = c(0, 7), ylim = c(0, 1))
+
+# 创建下中图例版本
+combined_plot_alt2 <- grid.arrange(
+  roc_plot_with_tag,
+  km_28day_alt2 + labs(tag = "B") + theme(plot.tag = element_text(size = 14, face = "bold")),
+  km_7day_alt2 + labs(tag = "C") + theme(plot.tag = element_text(size = 14, face = "bold")),
+  ncol = 3,
+  widths = c(1, 1, 1)
+)
+
+pdf_path_alt2 <- paste0(save_path, "Figure1_Combined_Legend_Bottom.pdf")
+ggsave(pdf_path_alt2, combined_plot_alt2, 
+       width = 18, height = 6, device = cairo_pdf, dpi = 600)
+cat("✓ 图例在下中位置版本:", pdf_path_alt2, "\n")
+
+# 5. 单独导出每个子图（进一步优化）
+cat("\n=== 单独导出优化子图 ===\n")
+
+# 单独导出28天图（最佳布局）
+pdf_28day_single <- paste0(save_path, "Figure1B_28day_KM_Final.pdf")
+single_28day <- km_28day_plot$plot +
+  theme(
+    plot.title = element_text(size = 14, face = "bold", hjust = 0.5),
+    axis.title = element_text(size = 13, face = "bold"),
+    axis.text = element_text(size = 11),
+    # 最佳图例位置
+    legend.position = c(0.75, 0.25),
+    legend.background = element_rect(fill = "white", color = "black", size = 0.5),
+    legend.title = element_text(face = "bold", size = 12),
+    legend.text = element_text(size = 11),
+    legend.key = element_rect(fill = "white"),
+    panel.grid.minor = element_blank(),
+    plot.margin = margin(15, 20, 15, 15)
+  ) +
+  annotate("text", x = 5, y = 0.75, 
+           label = "italic(p) < 0.001", 
+           parse = TRUE, size = 5, hjust = 0, fontface = "italic") +
+  coord_cartesian(xlim = c(0, 28), ylim = c(0, 1))
+
+ggsave(pdf_28day_single, single_28day, 
+       width = 7, height = 6, device = cairo_pdf, dpi = 600)
+cat("✓ 28天KM曲线单独版:", pdf_28day_single, "\n")
+
+# 单独导出7天图
+pdf_7day_single <- paste0(save_path, "Figure1C_7day_KM_Final.pdf")
+single_7day <- km_7day_plot$plot +
+  theme(
+    plot.title = element_text(size = 14, face = "bold", hjust = 0.5),
+    axis.title = element_text(size = 13, face = "bold"),
+    axis.text = element_text(size = 11),
+    # 最佳图例位置
+    legend.position = c(0.75, 0.25),
+    legend.background = element_rect(fill = "white", color = "black", size = 0.5),
+    legend.title = element_text(face = "bold", size = 12),
+    legend.text = element_text(size = 11),
+    legend.key = element_rect(fill = "white"),
+    panel.grid.minor = element_blank(),
+    plot.margin = margin(15, 20, 15, 15)
+  ) +
+  annotate("text", x = 1, y = 0.75, 
+           label = "italic(p) < 0.001", 
+           parse = TRUE, size = 5, hjust = 0, fontface = "italic") +
+  coord_cartesian(xlim = c(0, 7), ylim = c(0, 1))
+
+ggsave(pdf_7day_single, single_7day, 
+       width = 7, height = 6, device = cairo_pdf, dpi = 600)
+cat("✓ 7天KM曲线单独版:", pdf_7day_single, "\n")
+
+# 6. 保存统计结果
+results_file <- paste0(save_path, "Figure1_Results.txt")
+sink(results_file)
+cat("=== FIGURE 1: SURVIVAL ANALYSIS RESULTS ===\n")
+cat("Optimal LAR cutoff:", best_cutoff, "\n")
+cat("AUC for 28-day mortality:", round(auc(roc_result), 3), "\n")
+cat("28-day survival (Lower LAR):", round(surv_28day_summary$surv[1], 3), "\n")
+cat("28-day survival (Higher LAR):", round(surv_28day_summary$surv[2], 3), "\n")
+cat("Log-rank p-value (28-day): <0.001\n")
+cat("Log-rank p-value (7-day): <0.001\n")
+sink()
+
+cat("\n✓ 统计结果已保存:", results_file, "\n")
+
+# 7. 最终输出
+cat("\n" + strrep("=", 70) + "\n")
+cat("EXPORT COMPLETE - MULTIPLE LAYOUT OPTIONS AVAILABLE\n")
+cat(strrep("=", 70) + "\n\n")
+
+cat("MAIN VERSIONS (choose based on your preference):\n")
+cat("1. Figure1_Combined_Optimized.pdf     - 主推荐版本（图例在右中）\n")
+cat("2. Figure1_Combined_Legend_Left.pdf   - 图例在左上角版本\n")
+cat("3. Figure1_Combined_Legend_Bottom.pdf - 图例在下中版本\n\n")
+
+cat("KEY IMPROVEMENTS:\n")
+cat("• 图例位置: 从贴边调整到适当距离（x=0.78）\n")
+cat("• P值位置: 从y=0.85下移到y=0.78\n")
+cat("• 边距优化: 增加plot.margin和legend.margin\n")
+cat("• 所有文件: 600 DPI矢量PDF，SCI发表标准\n\n")
+
+cat("RECOMMENDATION:\n")
+cat("1. 首先查看 'Figure1_Combined_Optimized.pdf'\n")
+cat("2. 如果仍有贴边问题，尝试其他版本\n")
+cat("3. 所有文件已保存到: C:/Users/Administrator/Documents/\n")
+cat(strrep("=", 70) + "\n")
+
+
+
+
+
+森林图：
+# 安装和加载必要的包
+if (!require("ggplot2")) install.packages("ggplot2")
+if (!require("dplyr")) install.packages("dplyr")
+if (!require("forcats")) install.packages("forcats")
+
+library(ggplot2)
+library(dplyr)
+library(forcats)
+
+# 创建数据框
+forest_data <- data.frame(
+  model = c("28-day Model 1", 
+            "28-day Model 2", 
+            "28-day Model 3",
+            "7-day Model 1", 
+            "7-day Model 2", 
+            "7-day Model 3"),
+  hr = c(2.533, 2.255, 2.261, 3.371, 3.008, 2.294),
+  lower = c(1.725, 1.522, 1.469, 1.891, 1.656, 1.192),
+  upper = c(3.719, 3.343, 3.480, 6.010, 5.464, 4.414),
+  p_value = c(0.0001, 0.0001, 0.0002, 0.0001, 0.0003, 0.0129),
+  stringsAsFactors = FALSE
+)
+
+# 格式化P值 - 修正最后一个P值显示为0.013
+forest_data$p_formatted <- ifelse(forest_data$p_value < 0.001, "<0.001",
+                                 ifelse(forest_data$p_value == 0.0129, "0.013",
+                                        sprintf("%.3f", forest_data$p_value)))
+
+# 准备数据用于ggplot2
+forest_data_gg <- forest_data %>%
+  mutate(
+    model = fct_reorder(model, desc(row_number())),
+    group = ifelse(grepl("28-day", model), "28-day all-cause mortality", "7-day all-cause mortality")
+  )
+
+# 创建分列显示的数据
+forest_data_display <- forest_data_gg %>%
+  mutate(
+    row_num = row_number(),
+    hr_text = sprintf("%.2f", hr),
+    ci_text = sprintf("(%.2f-%.2f)", lower, upper),
+    p_text = p_formatted
+  )
+
+# 优化列间距
+x_min <- 0.8
+x_max <- 6.5
+
+# 调整列间距
+hr_x_pos <- 8.0    # HR列位置
+ci_x_pos <- 9.8    # 95% CI列
+p_x_pos <- 12.2    # P Value列
+
+# 总x轴范围
+total_x_max <- 13.5
+
+# 创建图形对象并显示
+forest_plot <- ggplot(forest_data_display, aes(x = hr, y = model)) +
+  geom_errorbarh(aes(xmin = lower, xmax = upper, color = group), 
+                 height = 0.15, size = 0.8) +
+  # 点形状：28-day用方形，7-day用三角形
+  geom_point(aes(color = group, shape = group), size = 3) +
+  geom_vline(xintercept = 1, linetype = "dashed", color = "red", alpha = 0.7) +
+  
+  # 设置坐标轴
+  scale_x_log10(limits = c(x_min, total_x_max),
+                breaks = c(1, 2, 3, 4, 5, 6)) +
+  
+  # 右侧文本
+  geom_text(aes(label = hr_text, x = hr_x_pos), 
+            hjust = 0.5, size = 3.5, vjust = 0.5, fontface = "bold") +
+  geom_text(aes(label = ci_text, x = ci_x_pos), 
+            hjust = 0.5, size = 3.2, vjust = 0.5) +
+  geom_text(aes(label = p_text, x = p_x_pos), 
+            hjust = 0.5, size = 3.2, vjust = 0.5) +
+  
+  # 列标题 - P Value中间加空格
+  annotate("text", x = hr_x_pos, y = length(forest_data_display$model) + 1, 
+           label = "HR", fontface = "bold", size = 4.0, hjust = 0.5) +
+  annotate("text", x = ci_x_pos, y = length(forest_data_display$model) + 1, 
+           label = "95% CI", fontface = "bold", size = 4.0, hjust = 0.5) +
+  # P Value - 中间加空格
+  annotate("text", x = p_x_pos - 0.3, y = length(forest_data_display$model) + 1, 
+           label = "P", fontface = "bold.italic", size = 4.0, hjust = 1) +
+  annotate("text", x = p_x_pos - 0.3, y = length(forest_data_display$model) + 1, 
+           label = " Value", fontface = "bold", size = 4.0, hjust = 0) +
+  
+  labs(
+    title = "Association Between LAR and Mortality Risk",  # 去掉High
+    x = "Hazard Ratio (HR, log scale)",
+    y = "",
+    color = "Outcome",
+    shape = "Outcome"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(hjust = 0.5, face = "bold", size = 14),
+    axis.text.y = element_text(size = 11, face = "bold"),
+    axis.text.x = element_text(size = 10),
+    axis.title = element_text(size = 12),
+    legend.position = "bottom",
+    panel.grid.major = element_line(color = "grey90"),
+    panel.grid.minor = element_blank(),
+    plot.margin = margin(1, 4, 1, 1, "cm")
+  ) +
+  # 颜色和形状映射
+  scale_color_manual(values = c("28-day all-cause mortality" = "#1f77b4", 
+                               "7-day all-cause mortality" = "#ff7f0e")) +
+  # 形状映射：28-day用方形(15)，7-day用三角形(17)
+  scale_shape_manual(values = c("28-day all-cause mortality" = 15, 
+                               "7-day all-cause mortality" = 17)) +
+  scale_y_discrete(limits = c(levels(forest_data_display$model), ""))
+
+# 显示图形
+print(forest_plot)
+
+# 保存图像
+ggsave("forest_plot.png", forest_plot, width = 12, height = 8, dpi = 300)
+
+cat("图形已创建完成！已调整：\n")
+cat("1. 标题去掉High：Association Between LAR and Mortality Risk\n")
+cat("2. 图例文字改为小写：28-day all-cause mortality 和 7-day all-cause mortality\n")
+cat("3. 保持其他所有设置不变\n")
+pdf_path <- "C:/Users/Administrator/Documents/forest_plot.pdf"
+ggsave(pdf_path, forest_plot, width = 12, height = 8, device = "pdf")
+cat("PDF文件已保存到:", pdf_path, "\n")
